@@ -23,6 +23,10 @@ pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorc
 
 也可以根据需要选择 PyTorch 和 CUDA 版本。
 
+```bash
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+```
+
 ## 4. 安装运行依赖
 
 ```bash

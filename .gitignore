@@ -216,3 +216,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+#custom
+*work_dirs*
+data
+configs/my_configs

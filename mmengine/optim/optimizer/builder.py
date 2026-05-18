@@ -8,8 +8,7 @@ import torch.nn as nn
 
 from mmengine.config import Config, ConfigDict
 from mmengine.device import is_npu_available, is_npu_support_full_precision
-from mmengine.registry import (OPTIM_WRAPPER_CONSTRUCTORS, OPTIM_WRAPPERS,
-                               OPTIMIZERS)
+from mmengine.registry import OPTIMIZERS
 from .base import BaseOptimWrapper
 from utils.builder import get_module_class
 import warnings

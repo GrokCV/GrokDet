@@ -73,21 +73,6 @@ def _resolve_type(obj_type: Any, registry: Optional[Registry]):
         if module is not None:
             return module
 
-    # Fallback for weight initializers in this repository.
-    init_aliases = {
-        'Constant': 'ConstantInit',
-        'Xavier': 'XavierInit',
-        'Normal': 'NormalInit',
-        'TruncNormal': 'TruncNormalInit',
-        'Uniform': 'UniformInit',
-        'Kaiming': 'KaimingInit',
-        'Caffe2Xavier': 'Caffe2XavierInit',
-        'Pretrained': 'PretrainedInit'
-    }
-    if obj_type in init_aliases:
-        mod = importlib.import_module('mmengine.model.weight_init')
-        return getattr(mod, init_aliases[obj_type])
-
     # Support dotted import path as a final fallback.
     if '.' in obj_type:
         module_path, class_name = obj_type.rsplit('.', 1)

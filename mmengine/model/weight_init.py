@@ -2,6 +2,7 @@
 import copy
 import math
 import warnings
+from typing import Dict, Type
 
 import numpy as np
 import torch
@@ -9,7 +10,6 @@ import torch.nn as nn
 from torch import Tensor
 
 from mmengine.logging import print_log
-from mmengine.registry import WEIGHT_INITIALIZERS, build_from_cfg
 
 
 def update_init_info(module, init_info):
@@ -509,8 +509,53 @@ class PretrainedInit:
         return info
 
 
+_SUPPORTED_WEIGHT_INITIALIZERS: Dict[str, Type] = {
+        'Constant': ConstantInit,
+        'Xavier': XavierInit,
+        'Normal': NormalInit,
+        'TruncNormal': TruncNormalInit,
+        'Uniform': UniformInit,
+        'Kaiming': KaimingInit,
+        'Caffe2Xavier': Caffe2XavierInit,
+        'Pretrained': PretrainedInit,
+    }
+_SUPPORTED_WEIGHT_INITIALIZER_CLASSES = tuple(
+        _SUPPORTED_WEIGHT_INITIALIZERS.values())
+
+
+def _build_weight_initializer(cfg: dict):
+        if not isinstance(cfg, dict):
+            raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+
+        cfg_ = cfg.copy()
+        if 'type' not in cfg_:
+            raise KeyError('`cfg` must contain the key "type"')
+
+        obj_type = cfg_.pop('type')
+        if isinstance(obj_type, str):
+            if obj_type not in _SUPPORTED_WEIGHT_INITIALIZERS:
+                supported = ', '.join(sorted(_SUPPORTED_WEIGHT_INITIALIZERS.keys()))
+                raise KeyError(
+                    f'Unsupported weight init type "{obj_type}". '
+                    f'Supported types: {supported}')
+            init_cls = _SUPPORTED_WEIGHT_INITIALIZERS[obj_type]
+        elif isinstance(obj_type, type):
+            if obj_type not in _SUPPORTED_WEIGHT_INITIALIZER_CLASSES:
+                allowed = ', '.join(
+                    sorted(cls.__name__ for cls in _SUPPORTED_WEIGHT_INITIALIZER_CLASSES))
+                raise TypeError(
+                    f'Unsupported weight init class "{obj_type.__name__}". '
+                    f'Allowed classes: {allowed}')
+            init_cls = obj_type
+        else:
+            raise TypeError(
+                f'cfg["type"] must be a str or class, but got {type(obj_type)}')
+
+        return init_cls(**cfg_)
+
+
 def _initialize(module, cfg, wholemodule=False):
-    func = build_from_cfg(cfg) # 还是根据注册机制实例化的，后面还需要改
+    func = _build_weight_initializer(cfg)
     # wholemodule flag is for override mode, there is no layer key in override
     # and initializer will give init values for the whole module with the name
     # in override.
