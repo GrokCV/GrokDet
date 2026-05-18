@@ -225,7 +225,8 @@ class _LightRunner:
                  val_dataloader,
                  hook_manager,
                  max_epochs,
-                 max_iters):
+                 max_iters,
+                 timestamp=None):
         self.model = model
         self.cfg = cfg
         self.work_dir = work_dir
@@ -244,7 +245,7 @@ class _LightRunner:
         self.epoch = 0
         self.iter = 0
         self.seed = cfg.get('randomness', {}).get('seed', None)
-        self.timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        self.timestamp = timestamp or datetime.now().strftime('%Y%m%d_%H%M%S')
         self.experiment_name = os.path.basename(os.path.normpath(work_dir))
         self.log_dir = work_dir
         self._log_dir = work_dir
@@ -1084,11 +1085,18 @@ def main():
     distributed = _init_distributed_runtime(cfg, args.launcher)
     cfg.device = _resolve_device(str(args.device), distributed)
 
-    if args.work_dir:
-        cfg.work_dir = args.work_dir
-    elif not hasattr(cfg, 'work_dir'):
-        config_name = os.path.splitext(os.path.basename(args.config))[0]
-        cfg.work_dir = os.path.join('./work_dirs', config_name)
+    config_name = os.path.splitext(os.path.basename(args.config))[0]
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+
+    base_work_dir = args.work_dir or cfg.get('work_dir', './work_dirs')
+    if not base_work_dir:
+        base_work_dir = './work_dirs'
+
+    # Create per-run directory: <base>/<config>/<timestamp>.
+    if os.path.basename(os.path.normpath(base_work_dir)) == config_name:
+        cfg.work_dir = os.path.join(base_work_dir, timestamp)
+    else:
+        cfg.work_dir = os.path.join(base_work_dir, config_name, timestamp)
     os.makedirs(cfg.work_dir, exist_ok=True)
 
     log_file = os.path.join(cfg.work_dir, 'train.log')
@@ -1195,7 +1203,8 @@ def main():
         val_dataloader=val_dataloader,
         hook_manager=hook_manager,
         max_epochs=max_epochs,
-        max_iters=max_iters)
+        max_iters=max_iters,
+        timestamp=timestamp)
     _validate_runtime_hook_requirements(hook_manager, loop_type)
     hook_manager.call('before_run', runner)
 
