@@ -1,6 +1,5 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from .optimizer import (OPTIMIZERS,
-                        AmpOptimWrapper, ApexOptimWrapper, BaseOptimWrapper,
+from .optimizer import (AmpOptimWrapper, ApexOptimWrapper, BaseOptimWrapper,
                         DefaultOptimWrapperConstructor,
                         LearningRateDecayOptimizerConstructor, OptimWrapper,
                         OptimWrapperDict, ZeroRedundancyOptimizer,
@@ -23,8 +22,8 @@ from .scheduler import (ConstantLR, ConstantMomentum, ConstantParamScheduler,
 
 # yapf: enable
 __all__ = [
-    'OPTIMIZERS', 'build_optim_wrapper',
-    'DefaultOptimWrapperConstructor', 'ConstantLR', 'CosineAnnealingLR',
+    'build_optim_wrapper', 'DefaultOptimWrapperConstructor', 'ConstantLR',
+    'CosineAnnealingLR',
     'ExponentialLR', 'LinearLR', 'MultiStepLR', 'StepLR', 'ConstantMomentum',
     'CosineAnnealingMomentum', 'ExponentialMomentum', 'LinearMomentum',
     'MultiStepMomentum', 'StepMomentum', 'ConstantParamScheduler',

@@ -8,7 +8,6 @@ import torch.nn as nn
 # a circular import will be caused by
 # from mmengine.model.wrappers import is_model_wrapper
 import mmengine
-# from mmengine.registry import OPTIM_WRAPPERS
 from .optimizer_wrapper import OptimWrapper
 
 try:
@@ -17,7 +16,6 @@ except ImportError:
     apex_amp = None
 
 
-# @OPTIM_WRAPPERS.register_module()
 class ApexOptimWrapper(OptimWrapper):
     """A subclass of :class:`OptimWrapper` that supports automatic mixed
     precision training based on apex.amp.

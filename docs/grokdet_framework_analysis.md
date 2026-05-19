@@ -145,9 +145,9 @@ GrokDet 的核心思路是**用 `__all__` 显式导出 + 静态模块映射 = �
 | evaluation | ❌ | 通过 `build_evaluator` + catalog |
 | **Hooks** | ✅ | `HOOKS.build(hook_cfg)` — 仍走 vendored registry |
 | **Visualizer** | ✅ | `VISUALIZERS.get(type)` — 仍走 vendored registry |
-| **weight_init** | ✅ | `build_from_cfg` 走 registry fallback + `importlib` |
+| **weight_init** | ❌ | 通过 `_SUPPORTED_WEIGHT_INITIALIZERS` 显式表构建 |
 | **mmcv bricks** | ✅ | `build_norm_layer` 等走 mmcv 内部注册 |
-| **optim_wrapper** | ✅ | `build_optim_wrapper` 走 mmengine 内部的 `OPTIM_WRAPPERS` |
+| **optim_wrapper** | ❌ | wrapper/constructor/optimizer 均走显式解析 |
 
 ---
 
@@ -299,11 +299,11 @@ def get_explicit_catalog(package_key: str):
 | 问题 | 严重度 | 说明 |
 |------|:------:|------|
 | **configs 未验证** | 中 | 117 个配置系列只验证了 3 个 |
-| **registry 双轨** | 低 | hooks/visualizer/weight_init 仍走 vendored registry |
+| **registry 双轨** | 低 | hooks/visualizer 仍走 vendored registry |
 | ~~`import_module`~~ | ~~已修复~~ | ~~已改为静态模块映射~~ ✅ |
 | **train.py 过长** | 中 | 1336 行单文件，职责过多 |
 | **TTA / Early Stopping** | 低 | 相关 hook 被跳过 |
-| **`build_optimizer` 硬编码** | 低 | `builder.py` 中只支持 SGD/Adam/AdamW，但实际走的是 `mmengine.optim.build_optim_wrapper` |
+| **`build_optimizer` 显式支持范围** | 低 | 当前只显式支持仓库配置实际使用的 SGD/Adam/AdamW，以及本地 ZeroRedundancyOptimizer |
 | **custom_imports 不生效** | 低 | 配置中的 `custom_imports` 字段未处理 |
 | **新增包需改两处** | 低 | 新增 catalog 需同时更新：`_get_supported_modules()` 中的 import 语句 + 返回字典条目 |
 
@@ -325,7 +325,7 @@ def get_explicit_catalog(package_key: str):
 ### 中期（稳定期）
 
 4. **扩大验证覆盖面**：优先验证 Cascade R-CNN、SSD、ATSS、TOOD、RTMDet
-5. **决定 registry 残留去向**：建议保留 hooks/visualizer 的 vendored registry（成本最低），但把 `build_optimizer` 硬编码删除（因为已有 `build_optim_wrapper`）
+5. **决定 registry 残留去向**：建议保留 hooks/visualizer 的 vendored registry（成本最低），MMCV 内部 registry 暂时不动
 6. **明确支持矩阵**：文档标注哪些模型/配置是"官方支持"的
 
 ### 长期（框架定位）

@@ -7,7 +7,6 @@ import torch.nn as nn
 
 from mmengine.device import (is_cuda_available, is_mlu_available,
                              is_musa_available, is_npu_available)
-# from mmengine.registry import OPTIM_WRAPPERS
 from mmengine.utils import digit_version
 from mmengine.utils.dl_utils import TORCH_VERSION
 from .optimizer_wrapper import OptimWrapper
@@ -20,7 +19,6 @@ else:
     from torch.cuda.amp import GradScaler
 
 
-# @OPTIM_WRAPPERS.register_module()
 class AmpOptimWrapper(OptimWrapper):
     """A subclass of :class:`OptimWrapper` that supports automatic mixed
     precision training based on torch.cuda.amp.

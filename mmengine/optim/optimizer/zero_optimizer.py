@@ -13,10 +13,14 @@ try:
 except ImportError:
     _ZeroRedundancyOptimizer = object
 
-from .builder import OPTIMIZERS
+
+_SUPPORTED_LOCAL_OPTIMIZER_CLASSES = {
+    'SGD': torch.optim.SGD,
+    'Adam': torch.optim.Adam,
+    'AdamW': torch.optim.AdamW,
+}
 
 
-@OPTIMIZERS.register_module()
 class ZeroRedundancyOptimizer(_ZeroRedundancyOptimizer):
     """A wrapper class of :class:`ZeroRedundancyOptimizer` that gets a
     optimizer type as string.
@@ -66,7 +70,12 @@ class ZeroRedundancyOptimizer(_ZeroRedundancyOptimizer):
                 'groups since 1.12.0. Please update your pytorch version to '
                 'enable this feature, or disable param groups by deleting '
                 '`paramwise_cfg` filed in config file.')
-        optimizer_class = getattr(torch.optim, optimizer_type)
+        if optimizer_type not in _SUPPORTED_LOCAL_OPTIMIZER_CLASSES:
+            supported = ', '.join(sorted(_SUPPORTED_LOCAL_OPTIMIZER_CLASSES))
+            raise KeyError(
+                f'Unsupported local optimizer type "{optimizer_type}" for '
+                f'ZeroRedundancyOptimizer. Supported types: {supported}')
+        optimizer_class = _SUPPORTED_LOCAL_OPTIMIZER_CLASSES[optimizer_type]
         # TODO: Register a DDP communication hook for `overlap_with_ddp=True`.
         # Currently only `overlap_with_ddp=False` is supported. For more
         # details, please refer to the pytorch's official documentation.
