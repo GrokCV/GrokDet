@@ -2,7 +2,7 @@
 
 ## 1. 全局架构一瞥
 
-GrokDet 的本质是：**保留 MMDet 的模块资产（detector/head/loss/transform 等），vendoring mmcv 和 mmengine 中需要的部分，外层去掉 `@MODELS.register_module()` 注册机制，用一个自写的 `train.py` 替代 `mmengine.runner.Runner` 来编排训练**。
+GrokDet 的本质是：**保留 MMDet 的模块资产（detector/head/loss/transform 等），vendoring mmcv 和 mmengine 中需要的部分，外层去掉 `@MODELS.register_module()` 注册机制，用自有 `runtime/` 替代 `mmengine.runner.Runner` 来编排训练**。
 
 ```mermaid
 flowchart TD
@@ -11,7 +11,8 @@ flowchart TD
     end
 
     subgraph 外层编排["GrokDet 外层 (已去注册化)"]
-        TRAIN["train.py<br/>_LightRunner + _HookManager"]
+        TRAIN["train.py<br/>CLI + 训练主编排"]
+        RUNTIME["runtime/<br/>RuntimeContext + Hooks + Loops + builders"]
         BUILDER["utils/builder.py<br/>build_detector / build_head / ..."]
         CATALOG["utils/explicit_catalogs.py<br/>__all__ → {name: class} 映射"]
     end
@@ -30,12 +31,13 @@ flowchart TD
     end
 
     CFG --> TRAIN
-    TRAIN --> BUILDER
+    TRAIN --> RUNTIME
+    RUNTIME --> BUILDER
     BUILDER --> CATALOG
     CATALOG --> DET & BACK & HEAD & DS & EVAL
     DET & BACK & HEAD --> MMCV & MMENG
     DS & EVAL --> MMENG
-    TRAIN --> MMENG
+    RUNTIME --> MMENG
 ```
 
 ---
@@ -153,18 +155,18 @@ GrokDet 的核心思路是**用 `__all__` 显式导出 + 静态模块映射 = �
 
 ## 3. 训练是怎么串起来的
 
-### 3.1 原版 MMEngine Runner vs GrokDet train.py
+### 3.1 原版 MMEngine Runner vs GrokDet runtime
 
 | 原版 MMEngine Runner 职责 | GrokDet 的替代方式 |
 |---|---|
-| `Runner.__init__()` 统一构建所有组件 | [main()](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L1081) 函数逐步构建 |
-| `Runner.train()` 启动训练 | `main()` 中直接调用 `train_one_epoch()` 或 `train_by_iter()` |
-| `EpochBasedTrainLoop` | [train_one_epoch()](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L756) |
-| `IterBasedTrainLoop` | [train_by_iter()](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L863) |
-| `ValLoop` | [validate_model()](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L970) |
-| Runner 对象 (hooks 的上下文) | [_LightRunner](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L212) 数据容器 |
-| Hook 调度系统 | [_HookManager](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L190) |
-| LogProcessor | [_SimpleLogProcessor](file:///c:/Users/27979/Desktop/GrokDet-developing/train.py#L106) |
+| `Runner.__init__()` 统一构建所有组件 | `train.py` 显式串起 model/dataloader/optim/hooks/context 构建 |
+| `Runner.train()` 启动训练 | `train.py` 的 `run_training()` + `runtime.loops.*TrainLoop.run()` |
+| `EpochBasedTrainLoop` | `runtime.loops.EpochBasedTrainLoop` |
+| `IterBasedTrainLoop` | `runtime.loops.IterBasedTrainLoop` |
+| `ValLoop` | `runtime.loops.ValLoop`，懒加载并复用 evaluator |
+| Runner 对象 (hooks 的上下文) | `runtime.context.RuntimeContext` |
+| Hook 调度系统 | `runtime.hooks.HookManager` |
+| LogProcessor | `runtime.log_processor.SimpleLogProcessor` |
 
 ### 3.2 为什么这条路能成立
 
@@ -176,7 +178,7 @@ class BaseModel:
     def val_step(data) → predictions                  # 纯推理
 ```
 
-`train.py` 只需要：
+`runtime/` 只需要：
 1. 构建 model 并喂给 `train_step` 一个 `optim_wrapper`
 2. 在正确的时机调用 hooks
 3. 控制 epoch/iter 循环
@@ -186,19 +188,22 @@ class BaseModel:
 
 ```mermaid
 sequenceDiagram
-    participant M as main()
-    participant R as _LightRunner
-    participant H as _HookManager
+    participant M as train.py main()
+    participant R as RuntimeContext
+    participant H as HookManager
+    participant L as TrainLoop
     participant Model
     participant DL as DataLoader
     participant E as Evaluator
 
     M->>M: Config.fromfile(config.py)
+    M->>M: init distributed / resolve device / setup work_dir
     M->>M: build_detector(cfg.model) → model
     M->>M: build_dataset → build_dataloader
     M->>M: build_optim_wrapper → build_scheduler
-    M->>H: _build_runtime_hooks (HOOKS.build)
-    M->>R: new _LightRunner(model, hooks, ...)
+    M->>H: build_runtime_hooks (HOOKS.build)
+    M->>R: new RuntimeContext(model, hooks, ...)
+    M->>L: build EpochBasedTrainLoop / IterBasedTrainLoop
     
     H->>H: call('before_run', runner)
     H->>H: call('before_train', runner)
@@ -301,7 +306,7 @@ def get_explicit_catalog(package_key: str):
 | **configs 未验证** | 中 | 117 个配置系列只验证了 3 个 |
 | **registry 双轨** | 低 | hooks/visualizer 仍走 vendored registry |
 | ~~`import_module`~~ | ~~已修复~~ | ~~已改为静态模块映射~~ ✅ |
-| **train.py 过长** | 中 | 1336 行单文件，职责过多 |
+| ~~**train.py 过长**~~ | ~~中~~ | ~~1336 行单文件，职责过多~~ ✅ 训练主线保留在 `train.py`，机制细节拆到 `runtime/` |
 | **TTA / Early Stopping** | 低 | 相关 hook 被跳过 |
 | **`build_optimizer` 显式支持范围** | 低 | 当前只显式支持仓库配置实际使用的 SGD/Adam/AdamW，以及本地 ZeroRedundancyOptimizer |
 | **custom_imports 不生效** | 低 | 配置中的 `custom_imports` 字段未处理 |
@@ -310,7 +315,7 @@ def get_explicit_catalog(package_key: str):
 ### 5.3 架构质量判断
 
 > [!NOTE]
-> 总体而言，这个重构**完成度比预期好得多**。核心设计（explicit catalog + build_from_config + _LightRunner）是合理的，代码风格一致，错误处理完善。主要问题不是"屎山"，而是**覆盖面有限 + 有些地方还在用旧机制**。
+> 总体而言，这个重构**完成度比预期好得多**。核心设计（explicit catalog + build_from_config + train.py 主编排 + RuntimeContext）是合理的，代码风格一致，错误处理完善。主要问题不是"屎山"，而是**覆盖面有限 + 有些地方还在用旧机制**。
 
 ---
 
@@ -320,7 +325,7 @@ def get_explicit_catalog(package_key: str):
 
 1. ~~将 `explicit_catalogs.py` 改为显式 import + 静态字典~~ ✅ 已完成
 2. **添加 smoke test**：每个已验证模型 `config → build → one train_step → one val_step`
-3. **拆分 `train.py`**：至少拆出 `_LightRunner`、`_HookManager`、`_SimpleLogProcessor` 到独立模块
+3. ~~**拆分 `train.py`**：把 runtime context、hook 调度、日志处理等机制拆到独立模块~~ ✅ 机制拆到 `runtime/`，训练主编排保留在 `train.py`
 
 ### 中期（稳定期）
 
@@ -330,6 +335,6 @@ def get_explicit_catalog(package_key: str):
 
 ### 长期（框架定位）
 
-7. **将 `train.py` 收敛成 `LightTrainer` 类**：封装 `run()`, `train_epoch()`, `validate()` 
+7. **保持 `train.py` 为可调试训练流程入口**：主编排显式可读，循环/hook/checkpoint 等机制沉到 `runtime/`
 8. **考虑推理脚本**：当前只有训练入口，没有独立的 `inference.py` / `test.py`
 9. **明确定位**：GrokDet 不应追求 100% 兼容 MMDet，而应做一个**边界清晰、检测主线稳定的独立框架**
