@@ -26,7 +26,12 @@ def build_log_processor(cfg) -> SimpleLogProcessor:
             f'log_processor must be a dict, but got {type(log_processor_cfg)}')
     window_size = int(log_processor_cfg.get('window_size', 1))
     by_epoch = bool(log_processor_cfg.get('by_epoch', True))
-    return SimpleLogProcessor(window_size=window_size, by_epoch=by_epoch)
+    mean_pattern = log_processor_cfg.get(
+        'mean_pattern', r'.*(loss|time|data_time|grad_norm).*')
+    return SimpleLogProcessor(
+        window_size=window_size,
+        by_epoch=by_epoch,
+        mean_pattern=mean_pattern)
 
 
 def build_visualizer(cfg, work_dir, dataset_meta):

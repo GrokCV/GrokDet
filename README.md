@@ -30,7 +30,7 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 ## 4. 安装运行依赖
 
 ```bash
-pip install numpy scipy pyyaml pillow opencv-python pycocotools tqdm matplotlib packaging rich termcolor addict yapf shapely terminaltables fairscale jsonlines nltk pycocoevalcap transformers seaborn
+pip install scipy pyyaml opencv-python pycocotools tqdm matplotlib  future tensorboard rich termcolor addict yapf shapely terminaltables fairscale jsonlines nltk pycocoevalcap transformers seaborn
 ```
 
 ## 5. 编译与安装本仓库
