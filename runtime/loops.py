@@ -6,7 +6,8 @@ import torch
 
 from .builders import (build_val_evaluator, process_eval_batch,
                        reset_evaluator_results, set_epoch_for_dataloader)
-from .common import extract_primary_map, resolve_dataset_meta, tensor_to_float
+from .common import (get_configured_metric, require_dataset_meta,
+                     tensor_to_float)
 
 
 def run_train_step(runner, data_batch, epoch, global_iter):
@@ -53,19 +54,18 @@ class EpochBasedTrainLoop:
                 f'Epoch {epoch_for_log} training done, average loss: {avg_loss:.4f}'
             )
 
-            if (epoch_for_log % max(1, runner.val_interval)) == 0:
+            if (epoch_for_log % runner.val_interval) == 0:
                 runner.logger.info(
                     f'Start validation at epoch {epoch_for_log}...')
                 runner.epoch = epoch_for_log
                 runner.iter = global_iter
                 val_metrics = self.val_loop.run()
-                val_map = extract_primary_map(val_metrics)
-                if val_map is None:
-                    runner.logger.warning(
-                        'Validation metrics are empty or missing mAP keys; '
-                        'skipping Validation mAP logging for this round.')
-                else:
-                    runner.logger.info(f'Validation mAP: {val_map:.6f}')
+                if runner.val_metric_key:
+                    metric_value = get_configured_metric(
+                        val_metrics, runner.val_metric_key)
+                    runner.logger.info(
+                        f'Validation {runner.val_metric_key}: '
+                        f'{metric_value:.6f}')
 
             runner.logger.info(f'Epoch {epoch_for_log} completed')
             runner.logger.info('-' * 60)
@@ -111,7 +111,9 @@ class EpochBasedTrainLoop:
             valid_batches += 1
             global_iter += 1
 
-        return total_loss / max(1, valid_batches), global_iter
+        if valid_batches == 0:
+            raise RuntimeError('Training epoch produced zero batches.')
+        return total_loss / valid_batches, global_iter
 
 
 class IterBasedTrainLoop:
@@ -124,7 +126,7 @@ class IterBasedTrainLoop:
     def run(self) -> None:
         runner = self.runner
         runner.model.train()
-        iters_per_epoch = max(1, len(self.dataloader))
+        iters_per_epoch = len(self.dataloader)
         current_epoch = runner.global_iter // iters_per_epoch
         runner.message_hub.update_info('epoch', current_epoch)
         runner.message_hub.update_info('iter', runner.global_iter)
@@ -146,7 +148,7 @@ class IterBasedTrainLoop:
             if pseudo_epoch != current_epoch:
                 runner.logger.info(
                     f'Pseudo epoch {current_epoch + 1} completed, average loss: '
-                    f'{epoch_loss / max(1, epoch_batches):.4f}')
+                    f'{epoch_loss / epoch_batches:.4f}')
                 current_epoch = pseudo_epoch
                 epoch_loss = 0.0
                 epoch_batches = 0
@@ -186,24 +188,28 @@ class IterBasedTrainLoop:
             epoch_loss += loss_value
             epoch_batches += 1
 
-            if ((global_iter % max(1, runner.val_interval) == 0) or
+            if ((global_iter % runner.val_interval == 0) or
                     (global_iter == runner.max_iters)):
                 runner.logger.info(f'Start validation at iter {global_iter}...')
                 runner.iter = global_iter
                 runner.epoch = current_epoch
                 last_val_metrics = self.val_loop.run()
-                last_val_map = extract_primary_map(last_val_metrics)
-                if last_val_map is None:
-                    runner.logger.warning(
-                        'Validation metrics are empty or missing mAP keys; '
-                        'skipping Validation mAP logging for this round.')
-                else:
-                    runner.logger.info(f'Validation mAP: {last_val_map:.6f}')
+                if runner.val_metric_key:
+                    metric_value = get_configured_metric(
+                        last_val_metrics, runner.val_metric_key)
+                    runner.logger.info(
+                        f'Validation {runner.val_metric_key}: '
+                        f'{metric_value:.6f}')
                 runner.logger.info('-' * 60)
+
+        if epoch_batches == 0:
+            raise RuntimeError(
+                'IterBasedTrainLoop produced zero batches. Check '
+                'resume iter/max_iters and dataloader length.')
 
         runner.logger.info(
             f'Pseudo epoch {current_epoch + 1} completed, average loss: '
-            f'{epoch_loss / max(1, epoch_batches):.4f}')
+            f'{epoch_loss / epoch_batches:.4f}')
         runner.global_iter = global_iter
 
     def create_train_iterator(self, epoch: int) -> Iterator:
@@ -225,7 +231,8 @@ class ValLoop:
         if self.evaluator is None:
             self.evaluator = build_val_evaluator(runner.cfg)
         evaluator = self.evaluator
-        dataset_meta = resolve_dataset_meta(self.dataset, self.dataloader)
+        dataset_meta = require_dataset_meta(self.dataset, self.dataloader,
+                                            'val_dataloader.dataset')
         if isinstance(dataset_meta, list) and dataset_meta:
             if evaluator.__class__.__name__ != 'MultiDatasetsEvaluator':
                 raise ValueError(

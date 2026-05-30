@@ -24,6 +24,13 @@ def build_log_processor(cfg) -> SimpleLogProcessor:
     if not isinstance(log_processor_cfg, dict):
         raise TypeError(
             f'log_processor must be a dict, but got {type(log_processor_cfg)}')
+    processor_type = str(log_processor_cfg.get('type', 'LogProcessor')).split(
+        '.')[-1]
+    if processor_type != 'LogProcessor':
+        raise NotImplementedError(
+            f'Unsupported log_processor type: {processor_type}. '
+            'This runtime only supports explicit LogProcessor-compatible '
+            'formatting via SimpleLogProcessor.')
     window_size = int(log_processor_cfg.get('window_size', 1))
     by_epoch = bool(log_processor_cfg.get('by_epoch', True))
     mean_pattern = log_processor_cfg.get(
@@ -143,8 +150,7 @@ def set_epoch_for_dataloader(dataloader, epoch: int) -> None:
 
 def build_dataloader_from_cfg(loader_cfg: Dict[str, Any],
                               dataset,
-                              default_shuffle: bool = False,
-                              adapt_infinite_sampler: bool = True):
+                              default_shuffle: bool = False):
     loader_cfg = to_plain_dict(loader_cfg)
     if not isinstance(loader_cfg, dict):
         raise TypeError(f'dataloader cfg must be a dict, but got {type(loader_cfg)}')
@@ -155,15 +161,15 @@ def build_dataloader_from_cfg(loader_cfg: Dict[str, Any],
 
     sampler_cfg = loader_cfg.get('sampler', None)
     batch_sampler_cfg = loader_cfg.get('batch_sampler', None)
+    if sampler_cfg is None:
+        raise KeyError(
+            'dataloader.sampler is required. Set it explicitly, e.g. '
+            'dict(type="DefaultSampler", shuffle=True/False).')
     shuffle = default_shuffle
     if isinstance(sampler_cfg, dict):
         shuffle = bool(sampler_cfg.get('shuffle', False))
 
-    if batch_sampler_cfg is not None and sampler_cfg is None:
-        sampler_cfg = dict(type='DefaultSampler', shuffle=shuffle)
-
-    sampler = build_sampler(
-        sampler_cfg, dataset, adapt_infinite_sampler=adapt_infinite_sampler)
+    sampler = build_sampler(sampler_cfg, dataset)
     batch_sampler = build_batch_sampler(
         batch_sampler_cfg,
         sampler=sampler,
@@ -301,11 +307,15 @@ def resolve_train_loop_cfg(cfg) -> Dict[str, Any]:
             raise KeyError(
                 'EpochBasedTrainLoop requires train_cfg.max_epochs or '
                 'runner.max_epochs')
+        if int(merged_cfg['max_epochs']) <= 0:
+            raise ValueError('EpochBasedTrainLoop requires max_epochs > 0')
     elif loop_type == 'IterBasedTrainLoop':
         if 'max_iters' not in merged_cfg:
             raise KeyError(
                 'IterBasedTrainLoop requires train_cfg.max_iters or '
                 'runner.max_iters')
+        if int(merged_cfg['max_iters']) <= 0:
+            raise ValueError('IterBasedTrainLoop requires max_iters > 0')
     else:
         raise NotImplementedError(
             f'Unsupported train loop type: {loop_type}. '

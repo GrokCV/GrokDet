@@ -1,6 +1,6 @@
 """Shared helpers for the lightweight runtime."""
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import torch
 
@@ -22,51 +22,27 @@ def tensor_to_float(value: Any) -> float:
     return float(value)
 
 
-def extract_primary_map(metrics: Dict[str, Any]) -> Optional[float]:
-    if not metrics:
-        return None
-
-    preferred_keys = ('bbox_mAP', 'mAP')
-    for key in preferred_keys:
-        if key in metrics:
-            return float(metrics[key])
-
-    for name, value in metrics.items():
-        if str(name).endswith('/bbox_mAP') or str(name).endswith('bbox_mAP'):
-            return float(value)
-
-    for name, value in metrics.items():
-        if str(name).endswith('/mAP') or str(name).endswith('mAP'):
-            return float(value)
-
-    return None
-
-
 def resolve_dataset_meta(dataset, dataloader) -> Any:
-    """Resolve dataset metainfo from common wrapper structures."""
-    queue = [dataset, getattr(dataloader, 'dataset', None)]
-    visited = set()
-
-    while queue:
-        ds = queue.pop(0)
-        if ds is None:
-            continue
-        ds_id = id(ds)
-        if ds_id in visited:
-            continue
-        visited.add(ds_id)
-
-        if hasattr(ds, 'metainfo'):
+    """Resolve dataset metainfo only from the explicit dataset object."""
+    for ds in (dataset, getattr(dataloader, 'dataset', None)):
+        if ds is not None and hasattr(ds, 'metainfo'):
             meta = ds.metainfo
             if meta is not None:
                 return meta
-
-        child = getattr(ds, 'dataset', None)
-        if child is not None:
-            queue.append(child)
-
-        children = getattr(ds, 'datasets', None)
-        if isinstance(children, (list, tuple)):
-            queue.extend(children)
-
     return None
+
+
+def require_dataset_meta(dataset, dataloader, owner: str) -> Any:
+    meta = resolve_dataset_meta(dataset, dataloader)
+    if meta is None:
+        raise RuntimeError(f'{owner} must expose non-empty dataset metainfo.')
+    return meta
+
+
+def get_configured_metric(metrics: Dict[str, Any], metric_key: str) -> float:
+    if metric_key not in metrics:
+        available = ', '.join(str(key) for key in metrics.keys())
+        raise KeyError(
+            f'Configured validation metric "{metric_key}" was not produced. '
+            f'Available metrics: {available}')
+    return float(metrics[metric_key])

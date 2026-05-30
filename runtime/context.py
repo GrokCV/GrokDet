@@ -4,6 +4,7 @@ import os
 from datetime import datetime
 from types import SimpleNamespace
 
+from mmengine.dist import is_main_process
 from mmengine.runner.checkpoint import (get_state_dict,
                                         save_checkpoint as save_mmengine_checkpoint)
 
@@ -29,6 +30,7 @@ class RuntimeContext:
                  hook_manager,
                  loop_type,
                  val_interval,
+                 val_metric_key,
                  max_epochs,
                  max_iters,
                  timestamp=None):
@@ -48,6 +50,7 @@ class RuntimeContext:
         self.hook_manager = hook_manager
         self.loop_type = loop_type
         self.val_interval = val_interval
+        self.val_metric_key = val_metric_key
         self.max_epochs = max_epochs
         self.max_iters = max_iters
         self.start_epoch = 0
@@ -74,6 +77,9 @@ class RuntimeContext:
                         by_epoch=True,
                         backend_args=None,
                         **kwargs) -> None:
+        if not is_main_process():
+            return
+
         os.makedirs(out_dir, exist_ok=True)
         file_path = filename if os.path.isabs(filename) else os.path.join(
             out_dir, filename)

@@ -4,6 +4,7 @@ import os
 
 import torch
 
+from mmengine.dist import get_dist_info
 from mmengine.dist import init_dist
 from mmengine.model import MMDistributedDataParallel
 
@@ -48,6 +49,20 @@ def resolve_device(requested_device: str, distributed: bool) -> str:
             f'CUDA device requested ({requested_device}) but CUDA is not '
             'available.')
     return requested_device
+
+
+def sync_string_from_rank0(value: str, distributed: bool) -> str:
+    """Broadcast a rank-0 string to every process."""
+    if not distributed:
+        return value
+    objects = [value if get_dist_info()[0] == 0 else None]
+    torch.distributed.broadcast_object_list(objects, src=0)
+    return objects[0]
+
+
+def barrier(distributed: bool) -> None:
+    if distributed:
+        torch.distributed.barrier()
 
 
 def wrap_model_for_distributed_training(model, cfg):

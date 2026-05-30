@@ -21,7 +21,7 @@ HOOK_PRIORITY_MAP = {
     'LOWEST': 100,
 }
 
-SKIPPED_HOOK_TYPES = {
+UNSUPPORTED_HOOK_TYPES = {
     'ProfilerHook':
     'profiler hooks are not wired into the simplified runtime yet.',
     'NPUProfilerHook':
@@ -100,11 +100,21 @@ def build_runtime_hooks(cfg, logger) -> HookManager:
         if not hook_type:
             raise KeyError(f'default_hooks.{hook_name} must define type')
 
-        if hook_type in SKIPPED_HOOK_TYPES:
+        validate_checkpoint_hook_cfg(hook_cfg, hook_name)
+        if checkpoint_hook_uses_auto(hook_cfg):
             logger.info(
-                f'Skipping default hook {hook_type}: {SKIPPED_HOOK_TYPES[hook_type]}'
-            )
-            continue
+                f'default_hooks.{hook_name}.save_best="auto" is enabled; '
+                'MMEngine CheckpointHook will use the first validation metric '
+                'returned by the evaluator.')
+        elif checkpoint_hook_uses_inferred_rule(hook_cfg):
+            logger.info(
+                f'default_hooks.{hook_name}.rule is not set; MMEngine '
+                'CheckpointHook will infer the comparison rule from '
+                'save_best.')
+        if hook_type in UNSUPPORTED_HOOK_TYPES:
+            raise NotImplementedError(
+                f'default_hooks.{hook_name} uses unsupported {hook_type}: '
+                f'{UNSUPPORTED_HOOK_TYPES[hook_type]}')
 
         hooks.append(HOOKS.build(hook_cfg))
 
@@ -115,14 +125,73 @@ def build_runtime_hooks(cfg, logger) -> HookManager:
         hook_type = str(hook_cfg.get('type', '')).split('.')[-1]
         if not hook_type:
             raise KeyError('Each custom hook must define type')
-        if hook_type in SKIPPED_HOOK_TYPES:
+        validate_checkpoint_hook_cfg(hook_cfg, 'custom_hooks[]')
+        if checkpoint_hook_uses_auto(hook_cfg):
             logger.info(
-                f'Skipping custom hook {hook_type}: {SKIPPED_HOOK_TYPES[hook_type]}'
-            )
-            continue
+                'custom CheckpointHook save_best="auto" is enabled; MMEngine '
+                'CheckpointHook will use the first validation metric returned '
+                'by the evaluator.')
+        elif checkpoint_hook_uses_inferred_rule(hook_cfg):
+            logger.info(
+                'custom CheckpointHook rule is not set; MMEngine '
+                'CheckpointHook will infer the comparison rule from '
+                'save_best.')
+        if hook_type in UNSUPPORTED_HOOK_TYPES:
+            raise NotImplementedError(
+                f'custom hook {hook_type} is unsupported: '
+                f'{UNSUPPORTED_HOOK_TYPES[hook_type]}')
         hooks.append(HOOKS.build(hook_cfg))
 
     return HookManager(hooks)
+
+
+def checkpoint_hook_uses_auto(hook_cfg) -> bool:
+    hook_type = str(hook_cfg.get('type', '')).split('.')[-1]
+    if hook_type != 'CheckpointHook':
+        return False
+    save_best = hook_cfg.get('save_best', None)
+    if isinstance(save_best, list):
+        return 'auto' in save_best
+    return save_best == 'auto'
+
+
+def checkpoint_hook_uses_inferred_rule(hook_cfg) -> bool:
+    hook_type = str(hook_cfg.get('type', '')).split('.')[-1]
+    if hook_type != 'CheckpointHook':
+        return False
+    return hook_cfg.get('save_best', None) is not None and hook_cfg.get(
+        'rule', None) is None
+
+
+def validate_checkpoint_hook_cfg(hook_cfg, hook_name: str) -> None:
+    hook_type = str(hook_cfg.get('type', '')).split('.')[-1]
+    if hook_type != 'CheckpointHook':
+        return
+
+    save_best = hook_cfg.get('save_best', None)
+    if save_best is None:
+        return
+
+    if not isinstance(save_best, (str, list)):
+        raise TypeError(
+            f'{hook_name}.save_best must be a string, a list of strings, '
+            f'or None, but got {type(save_best)}.')
+
+    save_best_keys = save_best if isinstance(save_best, list) else [save_best]
+    if not all(isinstance(key, str) for key in save_best_keys):
+        raise TypeError(f'{hook_name}.save_best entries must be strings.')
+    if 'auto' in save_best_keys and len(save_best_keys) != 1:
+        raise ValueError(
+            f'{hook_name}.save_best may contain "auto" only by itself, '
+            'matching MMEngine CheckpointHook semantics.')
+
+    rule = hook_cfg.get('rule', None)
+    if rule is not None and not isinstance(rule, (str, list)):
+        raise TypeError(
+            f'{hook_name}.rule must be a string, a list of strings, or None, '
+            f'but got {type(rule)}.')
+    if isinstance(rule, list) and not all(isinstance(item, str) for item in rule):
+        raise TypeError(f'{hook_name}.rule entries must be strings.')
 
 
 def validate_runtime_hook_requirements(hook_manager: HookManager,

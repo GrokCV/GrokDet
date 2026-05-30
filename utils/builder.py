@@ -1,4 +1,3 @@
-import itertools
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -19,25 +18,6 @@ class ClassInitializationError(RuntimeError):
 
 class CatalogSymbolNotFoundError(ImportError):
     """Raised when a symbol is absent from an already-loaded explicit catalog."""
-
-
-class _FiniteSamplerAdapter(Sampler):
-    """Adapt an infinite sampler to the finite epoch-based train loop."""
-
-    def __init__(self, sampler: Sampler, num_samples: int) -> None:
-        self.sampler = sampler
-        self.num_samples = num_samples
-        self.dataset = getattr(sampler, 'dataset', None)
-
-    def __iter__(self):
-        yield from itertools.islice(iter(self.sampler), self.num_samples)
-
-    def __len__(self) -> int:
-        return self.num_samples
-
-    def set_epoch(self, epoch: int) -> None:
-        if hasattr(self.sampler, 'set_epoch'):
-            self.sampler.set_epoch(epoch)
 
 
 def get_module_class(module_path: str, class_name: str) -> Type:
@@ -358,9 +338,7 @@ def build_dataset(cfg: Dict) -> Any:
     return build_from_config(cfg, ['datasets'])
 
 
-def build_sampler(cfg: Optional[Dict],
-                  dataset,
-                  adapt_infinite_sampler: bool = True) -> Optional[Sampler]:
+def build_sampler(cfg: Optional[Dict], dataset) -> Optional[Sampler]:
     """Build dataloader sampler from config."""
     if cfg is None:
         return None
@@ -373,14 +351,6 @@ def build_sampler(cfg: Optional[Dict],
         cfg,
         ['mmengine.dataset', 'datasets.samplers'],
         default_args=dict(dataset=dataset))
-
-    infinite_sampler_types = {
-        'InfiniteSampler',
-        'MultiSourceSampler',
-        'GroupMultiSourceSampler',
-    }
-    if adapt_infinite_sampler and type(sampler).__name__ in infinite_sampler_types:
-        sampler = _FiniteSamplerAdapter(sampler, num_samples=len(dataset))
 
     return sampler
 
