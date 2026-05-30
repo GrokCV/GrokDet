@@ -1,340 +1,260 @@
-# GrokDet 框架深度梳理
+# GrokDet 框架梳理
 
-## 1. 全局架构一瞥
+## 1. 全局架构
 
-GrokDet 的本质是：**保留 MMDet 的模块资产（detector/head/loss/transform 等），vendoring mmcv 和 mmengine 中需要的部分，外层去掉 `@MODELS.register_module()` 注册机制，用自有 `runtime/` 替代 `mmengine.runner.Runner` 来编排训练**。
+GrokDet 当前的定位是：**保留 MMDetection 的模型、数据、评估等模块资产，vendoring 必要的 mmcv/mmengine 底层组件；外层用 explicit catalog 替代 MMDet 的模型注册体系，并用自有训练 runtime 替代完整的 `mmengine.runner.Runner`。**
+
+`train.py` 不是一个极薄入口。它保留了训练主流程，方便调试和读代码：配置解析、分布式初始化、模型/数据/优化器构建、hook/context/loop 组装、resume/load 以及启动训练都能在入口文件里顺着看见。`runtime/` 则承接机制细节，避免训练循环、hook 调度、日志处理、checkpoint 适配等逻辑重新堆回单文件。
 
 ```mermaid
 flowchart TD
-    subgraph 配置层
-        CFG["configs/ (原版 MMDet 风格)"]
+    subgraph Config["配置层"]
+        CFG["configs/<br/>MMDet 风格配置"]
     end
 
-    subgraph 外层编排["GrokDet 外层 (已去注册化)"]
+    subgraph Runtime["GrokDet 外层"]
         TRAIN["train.py<br/>CLI + 训练主编排"]
-        RUNTIME["runtime/<br/>RuntimeContext + Hooks + Loops + builders"]
-        BUILDER["utils/builder.py<br/>build_detector / build_head / ..."]
-        CATALOG["utils/explicit_catalogs.py<br/>__all__ → {name: class} 映射"]
+        RT["runtime/<br/>context / hooks / loops / builders"]
+        BUILDER["utils/builder.py<br/>build_detector / build_head / build_dataset ..."]
+        CATALOG["utils/explicit_catalogs.py<br/>静态模块映射 + __all__ catalog"]
     end
 
-    subgraph 模块资产["MMDet 模块资产 (注册装饰器已注释)"]
-        DET["models/detectors/"]
-        BACK["models/backbones/"]
-        HEAD["models/dense_heads/ + roi_heads/"]
-        DS["datasets/ + transforms/"]
-        EVAL["evaluation/"]
+    subgraph Assets["模型与数据资产"]
+        DET["models/detectors"]
+        BACK["models/backbones"]
+        HEAD["models/dense_heads / roi_heads / seg_heads"]
+        DATA["datasets / transforms"]
+        EVAL["evaluation"]
     end
 
-    subgraph vendored["Vendored 底层 (内部仍有 registry)"]
-        MMCV["mmcv/ (cnn bricks, ops)"]
-        MMENG["mmengine/ (config, model, optim, hooks, registry)"]
+    subgraph Vendor["Vendored 底层"]
+        MMCV["mmcv<br/>cnn bricks / ops / transforms"]
+        MMENG["mmengine<br/>config / hooks / optim / logging / evaluator"]
     end
 
     CFG --> TRAIN
-    TRAIN --> RUNTIME
-    RUNTIME --> BUILDER
+    TRAIN --> RT
+    TRAIN --> BUILDER
+    RT --> BUILDER
+    RT --> MMENG
     BUILDER --> CATALOG
-    CATALOG --> DET & BACK & HEAD & DS & EVAL
+    CATALOG --> DET & BACK & HEAD & DATA & EVAL
     DET & BACK & HEAD --> MMCV & MMENG
-    DS & EVAL --> MMENG
-    RUNTIME --> MMENG
+    DATA & EVAL --> MMENG
 ```
+
+核心依赖方向是：
+
+```text
+train.py
+  -> runtime
+  -> utils.builder / utils.explicit_catalogs
+  -> models / datasets / evaluation
+  -> vendored mmcv / mmengine
+```
+
+`mmengine/` 和 `mmcv/` 仍应被视为 vendored dependency。GrokDet 自己的训练编排放在 `train.py` 和 `runtime/`，不塞进 `mmengine/`。
 
 ---
 
-## 2. 注册机制是怎么去掉的
+## 2. Explicit Catalog 构建体系
 
-### 2.1 原版 MMDet 的注册机制原理
+### 2.1 设计目标
 
-原版 MMDetection 使用 `mmengine.registry.Registry` 实现了**全局字符串→类对象的映射**：
+GrokDet 的外层构建不依赖 MMDet 的 `@MODELS.register_module()` 装饰器注册。它使用显式导入和 `__all__` 导出构成静态 catalog：
+
+```text
+配置 dict(type='FasterRCNN', ...)
+    -> build_detector(cfg)
+    -> build_from_config(cfg, search_paths=['models.detectors'])
+    -> get_explicit_catalog('models.detectors')
+    -> 在 package.__all__ 暴露的符号中查找 FasterRCNN
+    -> cls(**cfg)
+```
+
+这套机制的重点不是“动态发现所有模块”，而是让支持范围可见、可检查、可被 IDE/静态分析理解。
+
+### 2.2 三层职责
+
+| 层级 | 位置 | 职责 |
+|---|---|---|
+| 语义入口 | `utils/builder.py` | 按 detector/backbone/head/loss/dataset/evaluator 等领域提供 `build_*` 函数 |
+| 通用构建 | `build_from_config()` | 遍历 search paths，从 catalog 中解析 `type` 并实例化 |
+| 符号 catalog | `utils/explicit_catalogs.py` | 维护 package key 到模块对象的静态映射，并从 `__all__` 生成 `{name: object}` |
+
+每个被 catalog 支持的包需要满足两个条件：
 
 ```python
-# 原版 mmdet：每个模块用装饰器注册
-from mmdet.registry import MODELS
+from .faster_rcnn import FasterRCNN
 
-@MODELS.register_module()
-class FasterRCNN(TwoStageDetector):
-    ...
-
-# 使用时通过字符串查找并实例化
-model = MODELS.build(dict(type='FasterRCNN', backbone=...))
+__all__ = ['FasterRCNN']
 ```
 
-**原版 MMDetection 的 `Registry` 并不大量使用 `importlib.import_module`**。它的核心机制是：
+例如 `models/detectors/__init__.py` 负责显式导出 detector 类，`utils/explicit_catalogs.py` 再把 `'models.detectors'` 映射到这个包模块。
 
-1. **装饰器注册**：`@MODELS.register_module()` 在模块导入时把 `{类名: 类对象}` 写入 `Registry._module_dict`
-2. **字符串查找**：`Registry.build(cfg)` 从 `_module_dict` 中用 `type` 字符串查找到类
-3. **`default_scope` + init_default_scope**：通过 `importlib.import_module('mmdet')` 触发 `mmdet/__init__.py` 里的 `import mmdet.models` 等，从而触发所有 `@register_module()` 装饰器执行
+### 2.3 Registry 边界
 
-所以 `importlib` 在原版中主要用在 **scope 初始化**（确保某个包的所有模块被导入从而触发装饰器）和 **dotted path fallback**（如 `mmdet.models.FasterRCNN`），**不是查找机制的核心**。
+GrokDet 当前是“外层显式构建 + 底层保留兼容”的双轨状态：
 
-### 2.2 GrokDet 的替代方案：Explicit Catalog
-
-GrokDet 的核心思路是**用 `__all__` 显式导出 + 静态模块映射 = 一个不需要装饰器注册、也不需要 `importlib` 的 catalog**。
-
-#### 三层结构
-
-```
-┌─────────────────────────────────────────────────────────┐
-│ 第1层：build_* 语义入口                                  │
-│ build_detector → search_paths=['models.detectors']      │
-│ build_head → search_paths=['models.dense_heads', ...]   │
-│ build_loss → search_paths=['models.losses']             │
-└───────────────────────┬─────────────────────────────────┘
-                        ▼
-┌─────────────────────────────────────────────────────────┐
-│ 第2层：build_from_config(cfg, search_paths)             │
-│ 遍历 search_paths，在每个 catalog 中查找 type 字符串      │
-│ 找到类 → 直接 cls(**cfg) 实例化                          │
-└───────────────────────┬─────────────────────────────────┘
-                        ▼
-┌─────────────────────────────────────────────────────────┐
-│ 第3层：get_explicit_catalog(package_key)                 │
-│ 1. _get_supported_modules() 返回静态映射（唯一真相源）     │
-│    （34个包全部用显式 import 语句导入，无 importlib）       │
-│ 2. 检查 package_key 是否在映射字典中                      │
-│ 3. 读取包的 __all__                                     │
-│ 4. 从包的 vars() 中提取 __all__ 声明的符号               │
-│ 5. 返回 {类名: 类对象} 字典，LRU cache 缓存              │
-└─────────────────────────────────────────────────────────┘
-```
-
-#### 各包的配合
-
-每个包的 `__init__.py` 必须满足两个条件：
-
-1. **显式 import**：`from .faster_rcnn import FasterRCNN`
-2. **`__all__` 声明**：`__all__ = ['FasterRCNN', ...]`
-
-例如 [models/detectors/\_\_init\_\_.py](file:///c:/Users/27979/Desktop/GrokDet-developing/models/detectors/__init__.py) 导出了 60+ 个 detector 类。
-
-#### 模块文件的改法
-
-```diff
- # models/detectors/faster_rcnn.py
-
--from mmdet.registry import MODELS
--from mmdet.utils import ConfigType, OptConfigType, OptMultiConfig
-+# from mmdet.registry import MODELS
-+from utils import ConfigType, OptConfigType, OptMultiConfig
- from .two_stage import TwoStageDetector
-
--@MODELS.register_module()
-+# @MODELS.register_module()
- class FasterRCNN(TwoStageDetector):
-     ...
-```
-
-模块内部的子组件构建也做了对应替换：
-
-```diff
- # models/detectors/two_stage.py
-
--self.backbone = MODELS.build(backbone)
-+from utils.builder import build_backbone, build_head, build_neck
-+self.backbone = build_backbone(backbone)
-```
-
-### 2.3 并没有 100% 去掉 registry
-
-> [!WARNING]
-> 当前是**「外层去注册化 + 底层保留兼容」**的双轨状态。
-
-| 组件 | 是否仍用 registry | 说明 |
-|------|:-:|------|
-| detectors/backbones/heads/losses | ❌ | `@MODELS.register_module()` 已注释，通过 `build_*` + catalog |
-| datasets/transforms | ❌ | 通过 `build_dataset` / `build_pipeline` + catalog |
-| evaluation | ❌ | 通过 `build_evaluator` + catalog |
-| **Hooks** | ✅ | `HOOKS.build(hook_cfg)` — 仍走 vendored registry |
-| **Visualizer** | ✅ | `VISUALIZERS.get(type)` — 仍走 vendored registry |
-| **weight_init** | ❌ | 通过 `_SUPPORTED_WEIGHT_INITIALIZERS` 显式表构建 |
-| **mmcv bricks** | ✅ | `build_norm_layer` 等走 mmcv 内部注册 |
-| **optim_wrapper** | ❌ | wrapper/constructor/optimizer 均走显式解析 |
-
----
-
-## 3. 训练是怎么串起来的
-
-### 3.1 原版 MMEngine Runner vs GrokDet runtime
-
-| 原版 MMEngine Runner 职责 | GrokDet 的替代方式 |
+| 组件 | 当前构建方式 |
 |---|---|
-| `Runner.__init__()` 统一构建所有组件 | `train.py` 显式串起 model/dataloader/optim/hooks/context 构建 |
-| `Runner.train()` 启动训练 | `train.py` 的 `run_training()` + `runtime.loops.*TrainLoop.run()` |
-| `EpochBasedTrainLoop` | `runtime.loops.EpochBasedTrainLoop` |
-| `IterBasedTrainLoop` | `runtime.loops.IterBasedTrainLoop` |
-| `ValLoop` | `runtime.loops.ValLoop`，懒加载并复用 evaluator |
-| Runner 对象 (hooks 的上下文) | `runtime.context.RuntimeContext` |
-| Hook 调度系统 | `runtime.hooks.HookManager` |
-| LogProcessor | `runtime.log_processor.SimpleLogProcessor` |
+| detectors / backbones / heads / losses | `utils.builder` + explicit catalog |
+| datasets / transforms | `build_dataset` / pipeline builder + explicit catalog |
+| evaluation metrics / evaluator | `build_evaluator` + explicit catalog |
+| optim wrapper / optimizer constructor | GrokDet 显式解析后调用 vendored mmengine optim 组件 |
+| hooks | 仍使用 vendored `HOOKS.build()` |
+| visualizer | 仍使用 vendored `VISUALIZERS.get()` |
+| mmcv bricks | 保留 mmcv 内部 registry，例如 norm/activation/conv bricks |
 
-### 3.2 为什么这条路能成立
+这个边界是有意保留的：模型/数据/评估这些 GrokDet 主要改造面走显式 catalog；hooks、visualizer 和 mmcv bricks 仍复用 mmengine/mmcv 的低层机制，后续按需再进行更改。
 
-关键是 MMDet 的 detector 已经有了清晰的算法接口：
+---
 
-```python
-class BaseModel:
-    def train_step(data, optim_wrapper) → log_vars   # 前向+反传+更新
-    def val_step(data) → predictions                  # 纯推理
+## 3. 训练 Runtime
+
+### 3.1 文件分工
+
+| 文件 | 职责 |
+|---|---|
+| `train.py` | 可调试的训练主编排：从 config 到 loop 启动的完整主线 |
+| `runtime/context.py` | `RuntimeContext`，传给 MMEngine-style hooks 的上下文对象 |
+| `runtime/loops.py` | `EpochBasedTrainLoop`、`IterBasedTrainLoop`、`ValLoop` |
+| `runtime/hooks.py` | hook 构建、优先级排序、跳过策略和运行时必要 hook 校验 |
+| `runtime/builders.py` | runtime 层 dataloader、visualizer、scheduler、evaluator、log processor 构建 |
+| `runtime/checkpoint.py` | param scheduler checkpoint state 的保存/恢复适配 |
+| `runtime/dist.py` | 分布式初始化、设备解析、DDP 包装 |
+| `runtime/log_processor.py` | `LoggerHook` 需要的日志格式化接口 |
+| `runtime/common.py` | config 转 plain dict、dataset metainfo 解析、metric helper 等共享工具 |
+
+### 3.2 RuntimeContext 的角色
+
+`RuntimeContext` 不复刻 Runner 全部语义，它的职责是提供当前 runtime 和 vendored hooks 所需的最小上下文：
+
+```text
+model / cfg / work_dir / logger / message_hub
+optim_wrapper / param_schedulers
+train_dataloader / val_dataloader
+epoch / iter / max_epochs / max_iters
+visualizer / log_processor
+save_checkpoint()
 ```
 
-`runtime/` 只需要：
-1. 构建 model 并喂给 `train_step` 一个 `optim_wrapper`
-2. 在正确的时机调用 hooks
-3. 控制 epoch/iter 循环
-4. 构建 evaluator 对 `val_step` 的输出做评测
+MMEngine hooks 的方法签名仍然叫 `runner`，所以调用时仍会把 `RuntimeContext` 作为 `runner` 参数传入。
 
-### 3.3 完整训练流程
+### 3.3 训练流程
 
 ```mermaid
 sequenceDiagram
-    participant M as train.py main()
+    participant M as train.py
     participant R as RuntimeContext
     participant H as HookManager
-    participant L as TrainLoop
+    participant T as TrainLoop
+    participant V as ValLoop
     participant Model
-    participant DL as DataLoader
-    participant E as Evaluator
+    participant Eval as Evaluator
 
-    M->>M: Config.fromfile(config.py)
-    M->>M: init distributed / resolve device / setup work_dir
-    M->>M: build_detector(cfg.model) → model
-    M->>M: build_dataset → build_dataloader
-    M->>M: build_optim_wrapper → build_scheduler
-    M->>H: build_runtime_hooks (HOOKS.build)
-    M->>R: new RuntimeContext(model, hooks, ...)
-    M->>L: build EpochBasedTrainLoop / IterBasedTrainLoop
-    
-    H->>H: call('before_run', runner)
-    H->>H: call('before_train', runner)
-    
-    loop 每个 epoch
-        H->>H: call('before_train_epoch', runner)
-        loop 每个 batch
-            DL->>Model: data_batch
-            H->>H: call('before_train_iter')
-            Model->>Model: train_step(data, optim_wrapper)
-            H->>H: call('after_train_iter')
-        end
-        H->>H: call('after_train_epoch')
-        
-        alt val_interval 到了
-            H->>H: call('before_val')
-            loop 验证 batch
-                Model->>Model: val_step(data)
-                Model->>E: evaluator.process()
-            end
-            E->>E: evaluate(size)
-            H->>H: call('after_val')
+    M->>M: parse args / Config.fromfile
+    M->>M: init distributed / resolve device
+    M->>M: prepare work_dir / logger
+    M->>Model: build_detector + init_weights/load wrapper
+    M->>M: build datasets + dataloaders
+    M->>M: build optim_wrapper + param_schedulers
+    M->>H: build_runtime_hooks
+    M->>R: RuntimeContext(...)
+    M->>T: build train loop
+    M->>V: build val loop
+
+    H->>R: before_run
+    M->>R: resume_from / load_from
+    H->>R: before_train
+
+    loop train
+        H->>R: before_train_epoch / before_train_iter
+        T->>Model: train_step(data_batch, optim_wrapper)
+        H->>R: after_train_iter / after_train_epoch
+        opt validation interval
+            H->>R: before_val / before_val_epoch
+            V->>Model: val_step(data_batch)
+            V->>Eval: process + evaluate
+            H->>R: after_val_epoch / after_val
         end
     end
-    
-    H->>H: call('after_train')
-    H->>H: call('after_run')
+
+    H->>R: after_train
+    H->>R: after_run
 ```
 
----
+### 3.4 MMEngine Runner 对应关系
 
-## 4. `importlib.import_module` 问题 — ✅ 已解决
+| MMEngine Runner 职责 | GrokDet 对应实现 |
+|---|---|
+| 统一构建 runtime 组件 | `train.py` 显式编排，细节分散到 `runtime.builders` 等模块 |
+| 保存/恢复 checkpoint | `RuntimeContext.save_checkpoint()` + `train.py.maybe_resume_or_load()` |
+| Hook lifecycle | `runtime.hooks.HookManager.call()` |
+| EpochBasedTrainLoop | `runtime.loops.EpochBasedTrainLoop` |
+| IterBasedTrainLoop | `runtime.loops.IterBasedTrainLoop` |
+| ValLoop | `runtime.loops.ValLoop` |
+| LogProcessor | `runtime.log_processor.SimpleLogProcessor` |
 
-### 4.1 背景
-
-原版 MMDetection 的注册机制**并不大量使用 `importlib.import_module`**。它的核心是 `@register_module()` 装饰器 + `Registry._module_dict` 字典查找。`importlib` 只在 scope 初始化和 dotted path fallback 时才用到。
-
-GrokDet 之前在 `explicit_catalogs.py` 中使用 `import_module(package_key)` 将运行时字符串动态解析为模块，这损失了 IDE 静态分析能力和提前报错能力。
-
-### 4.2 当前方案：静态模块映射 + 单一真相源
-
-现在 [explicit_catalogs.py](file:///c:/Users/27979/Desktop/GrokDet-developing/utils/explicit_catalogs.py) 已经改为**静态模块映射**，完全消除了 `importlib` 依赖。`_get_supported_modules()` 是**唯一的真相源**（原先的 `SUPPORTED_EXPLICIT_PACKAGES` 白名单已删除，不再有两份数据需要同步）：
+这套实现复用 detector 的标准接口：
 
 ```python
-@lru_cache(maxsize=1)
-def _get_supported_modules() -> Dict[str, ModuleType]:
-    # 34 个显式 import 语句 — 无 importlib
-    import models.detectors as models_detectors
-    import models.backbones as models_backbones
-    import datasets
-    # ...
-    return {
-        'models.detectors': models_detectors,
-        'models.backbones': models_backbones,
-        'datasets': datasets,
-        # ...
-    }
-
-def get_explicit_catalog(package_key: str):
-    supported_modules = _get_supported_modules()
-    if package_key not in supported_modules:  # 直接查映射字典
-        raise KeyError(f'Unsupported: {package_key}')
-    module = supported_modules[package_key]
-    return build_catalog(package_key, module)
+model.train_step(data_batch, optim_wrapper)
+model.val_step(data_batch)
 ```
 
-这个设计与原版 MMDetection 的加载行为一致：**首次调用时全量加载所有包**（类似 MMDet 的 `import mmdet` 触发所有装饰器），之后走缓存。但不需要装饰器，也不需要 `importlib`。
-
-### 4.3 改进效果
-
-| 方面 | 改前 | 改后 |
-|------|------|------|
-| **动态依赖** | `importlib.import_module` | 完全消除，纯 `import` 语句 |
-| **IDE 支持** | 字符串无法跳转/重构 | 所有 import 语句可被 IDE 静态解析 |
-| **错误发现时机** | 运行时才报 `ModuleNotFoundError` | `_get_supported_modules()` 首次调用时即报错 |
-| **真相源** | 白名单 + 映射字典两份数据 | `_get_supported_modules()` 字典为唯一真相源 |
-| **新增包改动** | 改三处（白名单 + import + 字典） | 改两处（import + 字典） |
-| **加载模式** | 与 MMDet 一致：首次调用时全量加载 | 同左，通过 `@lru_cache(maxsize=1)` 缓存 |
+因此训练循环本身不需要理解具体检测算法，只负责状态推进、hook 调用、日志/评估/checkpoint 时机。
 
 ---
 
-## 5. 项目当前状态评估
+## 4. 当前能力边界
 
-### 5.1 已稳定 ✅
-
-| 组件 | 细节 |
-|------|------|
-| **三大范式** | Faster R-CNN (two-stage) / FCOS (anchor-free) / RetinaNet (anchor-based) 端到端验证通过 |
-| **显式构建体系** | `builder.py` 覆盖 detector/backbone/neck/head/loss/taskutils/dataset/pipeline/evaluator/sampler |
-| **训练循环** | EpochBased + IterBased 两种模式均实现 |
-| **Checkpoint** | save/resume/load_from 完整支持 |
-| **Hook 系统** | LoggerHook / CheckpointHook / ParamSchedulerHook / EMAHook / DistSamplerSeedHook 已接入 |
-| **分布式** | torchrun 多卡训练已支持 |
-| **Config 兼容** | 继续使用 `Config.fromfile()` 解析 MMDet 配置 |
-
-### 5.2 已知技术债 ⚠️
-
-| 问题 | 严重度 | 说明 |
-|------|:------:|------|
-| **configs 未验证** | 中 | 117 个配置系列只验证了 3 个 |
-| **registry 双轨** | 低 | hooks/visualizer 仍走 vendored registry |
-| ~~`import_module`~~ | ~~已修复~~ | ~~已改为静态模块映射~~ ✅ |
-| ~~**train.py 过长**~~ | ~~中~~ | ~~1336 行单文件，职责过多~~ ✅ 训练主线保留在 `train.py`，机制细节拆到 `runtime/` |
-| **TTA / Early Stopping** | 低 | 相关 hook 被跳过 |
-| **`build_optimizer` 显式支持范围** | 低 | 当前只显式支持仓库配置实际使用的 SGD/Adam/AdamW，以及本地 ZeroRedundancyOptimizer |
-| **custom_imports 不生效** | 低 | 配置中的 `custom_imports` 字段未处理 |
-| **新增包需改两处** | 低 | 新增 catalog 需同时更新：`_get_supported_modules()` 中的 import 语句 + 返回字典条目 |
-
-### 5.3 架构质量判断
-
-> [!NOTE]
-> 总体而言，这个重构**完成度比预期好得多**。核心设计（explicit catalog + build_from_config + train.py 主编排 + RuntimeContext）是合理的，代码风格一致，错误处理完善。主要问题不是"屎山"，而是**覆盖面有限 + 有些地方还在用旧机制**。
+| 方向 | 当前状态 |
+|---|---|
+| 配置解析 | 使用 vendored `mmengine.config.Config.fromfile()`，保持 MMDet 风格配置 |
+| 模型构建 | detector/backbone/neck/head/loss 等主路径走 explicit catalog |
+| 数据构建 | dataset、sampler、batch sampler、pipeline 由 GrokDet builder 构建 |
+| 训练循环 | 支持 epoch-based 和 iter-based 两种训练循环 |
+| 优化器 | 使用 `optim_wrapper` 语义，不支持旧式裸 `optimizer` config |
+| 参数调度 | 支持 MMEngine param scheduler，并处理 `convert_to_iter_based` |
+| Checkpoint | 支持 save、resume_from、load_from，并保存 optim/message_hub/scheduler 状态 |
+| Hook | 主路径覆盖 LoggerHook、CheckpointHook、ParamSchedulerHook、EMAHook、DistSamplerSeedHook 等 hook |
+| 分布式 | 通过 vendored `mmengine.dist` 和 `MMDistributedDataParallel` 支持 torchrun 多卡 |
+| 验证 | `ValLoop` 复用 evaluator，对 `BaseMetric` 和 `Evaluator` 做适配 |
 
 ---
 
-## 6. 未来方向
+## 5. 仍待处理的问题
 
-### 短期（立刻可做）
+| 问题 | 影响 | 说明 |
+|---|---|---|
+| 配置覆盖面不足 | 中 | 当前只验证过少量代表模型，仍需要系统性跑更多 config 系列 |
+| 支持矩阵不明确 | 中 | 需要标注哪些模型、数据集、hook、scheduler 属于 GrokDet 官方支持范围 |
+| TTA / EarlyStopping 未接入 | 低 | `PrepareTTAHook`、`EarlyStoppingHook` 目前会被 runtime 跳过 |
+| `RuntimeInfoHook` 未支持 | 低 | 当前 runtime 直接拒绝该 hook，信息同步由轻量逻辑承担 |
+| `custom_imports` 未处理 | 低 | MMDet 配置中的 `custom_imports` 字段不会自动生效 |
+| 新增 catalog 包需要手动登记 | 低 | 新包需要同时在 package `__init__.py` 导出，并加入 `utils.explicit_catalogs._get_supported_modules()` |
+| hooks/visualizer 仍走 registry | 低 | 这是当前保留的兼容边界；是否进一步显式化需要单独决策 |
+| 缺少独立测试/推理入口 | 中 | 目前主入口是训练，尚无独立 `test.py` / `inference.py` |
 
-1. ~~将 `explicit_catalogs.py` 改为显式 import + 静态字典~~ ✅ 已完成
-2. **添加 smoke test**：每个已验证模型 `config → build → one train_step → one val_step`
-3. ~~**拆分 `train.py`**：把 runtime context、hook 调度、日志处理等机制拆到独立模块~~ ✅ 机制拆到 `runtime/`，训练主编排保留在 `train.py`
+---
 
-### 中期（稳定期）
+## 6. 下一步建议
 
-4. **扩大验证覆盖面**：优先验证 Cascade R-CNN、SSD、ATSS、TOOD、RTMDet
-5. **决定 registry 残留去向**：建议保留 hooks/visualizer 的 vendored registry（成本最低），MMCV 内部 registry 暂时不动
-6. **明确支持矩阵**：文档标注哪些模型/配置是"官方支持"的
+### 6.1 短期
 
-### 长期（框架定位）
+1. 添加 smoke tests：覆盖 `config -> build -> one train_step -> one val_step`。
+2. 建立最小支持矩阵：标注 detector、backbone、dataset、scheduler、hook 的支持状态。
+3. 增加 checkpoint resume 回归测试：确保旧 checkpoint 和当前 checkpoint 格式都能按预期恢复。
 
-7. **保持 `train.py` 为可调试训练流程入口**：主编排显式可读，循环/hook/checkpoint 等机制沉到 `runtime/`
-8. **考虑推理脚本**：当前只有训练入口，没有独立的 `inference.py` / `test.py`
-9. **明确定位**：GrokDet 不应追求 100% 兼容 MMDet，而应做一个**边界清晰、检测主线稳定的独立框架**
+### 6.2 中期
+
+1. 扩大模型验证覆盖：优先 Cascade R-CNN、SSD、ATSS、TOOD、RTMDet 等主线模型。
+2. 拆出独立 `test.py`：复用 `RuntimeContext` / `ValLoop` / evaluator 构建逻辑。
+3. 决定 hooks/visualizer registry 边界：继续保留 vendored registry，或为常用 hook/visualizer 建显式 catalog。
+
+### 6.3 长期
+
+1. 明确 GrokDet 定位：不追求 100% 复刻 MMDetection，而是维护边界清晰、检测主线稳定的独立框架。
+2. 控制 runtime 复杂度：`train.py` 保留可调试主流程，`runtime/` 保持机制模块化，避免重新长成隐形 Runner。
+3. 为新增模型/组件建立贡献规范：新增包的 `__all__`、catalog 登记、smoke test、支持矩阵同步更新应成为固定流程。
