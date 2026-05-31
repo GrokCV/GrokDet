@@ -21,7 +21,7 @@ conda create -n GrokDet python=3.12 -y
 pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
 ```
 
-也可以根据需要选择 PyTorch 和 CUDA 版本。
+也可以根据需要选择 PyTorch 和 CUDA 版本，实测 CUDA 12.8 RTX4090 PyTorch 2.11 能稳定运行。
 
 ```bash
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
@@ -51,6 +51,6 @@ pip install -v -e . --no-build-isolation
 ## 7. 启动训练
 
 ```bash
-python train.py configs
+python train.py <configs>
 ```
 
