@@ -1,5 +1,6 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from .augment_wrappers import AutoAugment, RandAugment
+from .grid_screening import GridScreeningTargetGenerator
 from .colorspace import (AutoContrast, Brightness, Color, ColorTransform,
                          Contrast, Equalize, Invert, Posterize, Sharpness,
                          Solarize, SolarizeAdd)
@@ -25,7 +26,8 @@ from .transforms_main import (Albu, CachedMixUp, CachedMosaic, CopyPaste, CutOut
 from .wrappers import MultiBranch, ProposalBroadcaster, RandomOrder
 
 __all__ = [
-    'PackDetInputs', 'ToTensor', 'ImageToTensor', 'Transpose',
+    'GridScreeningTargetGenerator', 'PackDetInputs', 'ToTensor',
+    'ImageToTensor', 'Transpose',
     'LoadImageFromNDArray', 'LoadAnnotations', 'LoadPanopticAnnotations',
     'LoadMultiChannelImageFromFiles', 'LoadProposals', 'Resize', 'RandomFlip',
     'RandomCrop', 'SegRescale', 'MinIoURandomCrop', 'Expand',

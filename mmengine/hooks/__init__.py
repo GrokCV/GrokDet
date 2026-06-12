@@ -1,6 +1,6 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from .checkloss_hook import CheckInvalidLossHook
-from .checkpoint_hook import CheckpointHook
+from .checkpoint_hook import CheckpointHook, LatestMetricCheckpointHook
 from .early_stopping_hook import EarlyStoppingHook
 from .ema_hook import EMAHook
 from .empty_cache_hook import EmptyCacheHook
@@ -27,9 +27,10 @@ from .yolox_mode_switch_hook import YOLOXModeSwitchHook
 
 __all__ = [
     'Hook', 'IterTimerHook', 'DistSamplerSeedHook', 'ParamSchedulerHook',
-    'SyncBuffersHook', 'EmptyCacheHook', 'CheckpointHook', 'LoggerHook',
-    'NaiveVisualizationHook', 'EMAHook', 'RuntimeInfoHook', 'ProfilerHook',
-    'PrepareTTAHook', 'NPUProfilerHook', 'EarlyStoppingHook',
+    'SyncBuffersHook', 'EmptyCacheHook', 'CheckpointHook',
+    'LatestMetricCheckpointHook', 'LoggerHook', 'NaiveVisualizationHook',
+    'EMAHook', 'RuntimeInfoHook', 'ProfilerHook', 'PrepareTTAHook',
+    'NPUProfilerHook', 'EarlyStoppingHook',
     'CheckInvalidLossHook', 'MeanTeacherHook', 'MemoryProfilerHook',
     'NumClassCheckHook', 'PipelineSwitchHook', 'SetEpochInfoHook',
     'SyncNormHook', 'YOLOXModeSwitchHook', 'DetVisualizationHook',

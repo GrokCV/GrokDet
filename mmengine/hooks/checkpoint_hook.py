@@ -663,3 +663,40 @@ class CheckpointHook(Hook):
             runner.logger.info(
                 f'Saving checkpoint at {runner.iter + 1} iterations')
             self._save_checkpoint(runner)
+
+
+@HOOKS.register_module()
+class LatestMetricCheckpointHook(CheckpointHook):
+    """Checkpoint hook that treats tied best metrics as an update.
+
+    This is useful for long-running detection training where repeated AP50
+    values should keep the latest model instead of the first model that reached
+    that value.
+    """
+
+    rule_map = {
+        'greater': lambda x, y: x >= y,
+        'less': lambda x, y: x <= y,
+    }
+
+    def _save_best_checkpoint(self, runner, metrics) -> None:
+        if not self.save_best:
+            return
+
+        key_indicators = list(self.key_indicators)
+        if 'auto' in key_indicators:
+            super()._save_best_checkpoint(runner, metrics)
+            return
+
+        missing = [key for key in key_indicators if key not in metrics]
+        if missing:
+            runner.logger.warning(
+                'Skip updating best checkpoint because metric key(s) %s are '
+                'missing. Available metric keys: %s',
+                missing,
+                sorted(metrics.keys()),
+            )
+            return
+
+        super()._save_best_checkpoint(runner, metrics)
+

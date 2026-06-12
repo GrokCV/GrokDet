@@ -60,11 +60,14 @@ class HookManager:
         self.hooks = sort_hooks_by_priority(hooks)
 
     def has_hook_type(self, hook_type: str) -> bool:
-        return any(type(hook).__name__ == hook_type for hook in self.hooks)
+        return any(
+            cls.__name__ == hook_type
+            for hook in self.hooks
+            for cls in type(hook).mro())
 
     def get_hook(self, hook_type: str):
         for hook in self.hooks:
-            if type(hook).__name__ == hook_type:
+            if any(cls.__name__ == hook_type for cls in type(hook).mro()):
                 return hook
         raise KeyError(f'Hook {hook_type} is not registered in the runtime')
 
