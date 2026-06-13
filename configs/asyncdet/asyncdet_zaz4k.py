@@ -132,8 +132,8 @@ model = dict(
         min_bbox_size=0,
         score_thr=0.03,
         nms=dict(type='nms', iou_threshold=0.5),
-        ioi_threshold=0.1,
-        ioo_threshold=0.1,
+        ioi_threshold=0.3,
+        ioo_threshold=0.3,
         max_per_img=100)
 )
 

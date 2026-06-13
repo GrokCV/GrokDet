@@ -11,7 +11,7 @@ _base_ = [
     '../_base_/schedules/schedule_1x.py',
     '../_base_/default_runtime.py'
 ]
-
+TEST_THRESHOLD = 0.03
 # AsyncDet 的两阶段训练在部分 batch/rank 上会动态跳过 Stage 2 分支，
 # 当前实现已通过 dummy loss 保证 Stage 2 参数图在各 rank 一致，
 # 因此关闭 find_unused_parameters 以避免额外图遍历与通信干扰。
@@ -25,7 +25,7 @@ dataset_type = 'CocoDataset'
 metainfo = dict(classes=('target',), palette=[(220, 20, 60)])
 
 # Stage1 label 模式
-screen_target_mode = 'point'
+screen_target_mode = 'point_ignore'
 
 # 2. 模型配置
 model = dict(
@@ -109,7 +109,7 @@ model = dict(
 
     crop_size=64,
     screen_stride=32,
-    screen_conf_thr=0.03,
+    screen_conf_thr=TEST_THRESHOLD,
     feature_expand=1,
 
     score_alpha=0.5,
@@ -173,8 +173,8 @@ val_pipeline = [
 
 # 4. 数据加载器 (SIRSTv2 路径配置)
 train_dataloader = dict(
-    batch_size=12,
-    num_workers=12,
+    batch_size=16,
+    num_workers=16,
     persistent_workers=True,
     sampler=dict(type='DefaultSampler', shuffle=True),
     dataset=dict(
@@ -187,8 +187,8 @@ train_dataloader = dict(
         pipeline=train_pipeline))
 
 val_dataloader = dict(
-    batch_size=12,
-    num_workers=12,
+    batch_size=16,
+    num_workers=16,
     persistent_workers=True,
     drop_last=False,
     sampler=dict(type='DefaultSampler', shuffle=False),
@@ -211,7 +211,7 @@ val_evaluator = [
         metric='bbox'),
     dict(
         type='GridScreeningMetric',
-        cls_threshold=0.03,
+        cls_threshold=TEST_THRESHOLD,
         gt_pos_threshold=0.5)
 ]
 test_evaluator = val_evaluator

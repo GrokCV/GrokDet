@@ -33,6 +33,22 @@ ENV_XDG_CACHE_HOME = 'XDG_CACHE_HOME'
 DEFAULT_CACHE_DIR = '~/.cache'
 
 
+def _torch_load_checkpoint(filename, map_location=None):
+    """Load MMEngine checkpoints with PyTorch 2.6-compatible semantics.
+
+    MMEngine checkpoints can contain training metadata in addition to plain
+    tensors. PyTorch 2.6 changed ``torch.load`` to default to
+    ``weights_only=True``, which rejects those trusted local metadata objects.
+    Keep the historical MMEngine behavior when the argument is available, and
+    fall back for older PyTorch versions.
+    """
+    try:
+        return torch.load(
+            filename, map_location=map_location, weights_only=False)
+    except TypeError:
+        return torch.load(filename, map_location=map_location)
+
+
 class _IncompatibleKeys(
         namedtuple('IncompatibleKeys', ['missing_keys', 'unexpected_keys'])):
 
@@ -344,7 +360,7 @@ def load_from_local(filename, map_location):
     filename = osp.expanduser(filename)
     if not osp.isfile(filename):
         raise FileNotFoundError(f'{filename} can not be found.')
-    checkpoint = torch.load(filename, map_location=map_location)
+    checkpoint = _torch_load_checkpoint(filename, map_location=map_location)
     return checkpoint
 
 
@@ -412,7 +428,8 @@ def load_from_pavi(filename, map_location=None):
     with TemporaryDirectory() as tmp_dir:
         downloaded_file = osp.join(tmp_dir, model.name)
         model.download(downloaded_file)
-        checkpoint = torch.load(downloaded_file, map_location=map_location)
+        checkpoint = _torch_load_checkpoint(
+            downloaded_file, map_location=map_location)
     return checkpoint
 
 
@@ -435,7 +452,7 @@ def load_from_ceph(filename, map_location=None, backend='petrel'):
     file_backend = get_file_backend(
         filename, backend_args={'backend': backend})
     with io.BytesIO(file_backend.get(filename)) as buffer:
-        checkpoint = torch.load(buffer, map_location=map_location)
+        checkpoint = _torch_load_checkpoint(buffer, map_location=map_location)
     return checkpoint
 
 
@@ -504,7 +521,7 @@ def load_from_openmmlab(filename, map_location=None):
         filename = osp.join(_get_mmengine_home(), model_url)
         if not osp.isfile(filename):
             raise FileNotFoundError(f'{filename} can not be found.')
-        checkpoint = torch.load(filename, map_location=map_location)
+        checkpoint = _torch_load_checkpoint(filename, map_location=map_location)
     return checkpoint
 
 
