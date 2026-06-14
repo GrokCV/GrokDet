@@ -1,8 +1,9 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from .activations import SiLU
-from .bbox_nms import fast_nms, multiclass_nms
+from .bbox_nms import fast_nms, multiclass_nms, truncated_nms
 from .brick_wrappers import (AdaptiveAvgPool2d, FrozenBatchNorm2d,
                              adaptive_avg_pool2d)
+from .cdc_conv import CDCConv2d
 from .conv_upsample import ConvUpsample
 from .csp_layer import CSPLayer
 from .dropblock import DropBlock
@@ -41,7 +42,8 @@ from .transformer import (MLP, AdaptivePadding, CdnQueryGenerator,
 # yapf: enable
 
 __all__ = [
-    'fast_nms', 'multiclass_nms', 'mask_matrix_nms', 'DropBlock',
+    'fast_nms', 'multiclass_nms', 'truncated_nms', 'mask_matrix_nms',
+    'CDCConv2d', 'DropBlock',
     'PixelDecoder', 'TransformerEncoderPixelDecoder',
     'MSDeformAttnPixelDecoder', 'ResLayer', 'PatchMerging',
     'SinePositionalEncoding', 'LearnedPositionalEncoding', 'DynamicConv',

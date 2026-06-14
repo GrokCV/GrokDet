@@ -21,14 +21,39 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.distributed as dist
 from typing import List, Tuple, Union, Optional
+from mmcv.ops import batched_nms
 from torchvision.ops import roi_align
 
 from mmengine.structures import InstanceData
 
 from structures import DetDataSample, SampleList
 from utils.builder import build_backbone, build_head, build_neck
-from models.asyncdet_utils import truncated_nms
+from models.layers import truncated_nms
 from .base import BaseDetector
+
+
+class LocalP1Stem(nn.Module):
+    """Build a high-resolution local P1 feature from raw image crops."""
+
+    def __init__(self,
+                 in_channels: int = 3,
+                 stem_channels: int = 64,
+                 mid_channels: int = 128,
+                 out_channels: int = 256):
+        super().__init__()
+        self.stem = nn.Sequential(
+            nn.Conv2d(
+                in_channels, stem_channels, 3, stride=2, padding=1, bias=False),
+            nn.GroupNorm(32, stem_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(
+                stem_channels, mid_channels, 3, stride=1, padding=1, bias=False),
+            nn.GroupNorm(32, mid_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(mid_channels, out_channels, 1))
+
+    def forward(self, image_crops: torch.Tensor) -> torch.Tensor:
+        return self.stem(image_crops)
 
 
 class AsyncDet(BaseDetector):
@@ -43,6 +68,8 @@ class AsyncDet(BaseDetector):
         screen_stride (int): Stage 1 特征图步长，默认 32
         screen_conf_thr (float): 筛选置信度阈值
         feature_expand (int): 特征切片外扩像素数，默认 1
+        local_p1 (dict): 从 raw crop 动态重建局部 P1 的配置；
+            为 None 时保持原始 P2-P5 检测。
         score_alpha (float): Stage 1 置信度加权指数
         score_beta (float): Stage 2 得分加权指数
         train_cfg (dict): 训练配置
@@ -69,6 +96,7 @@ class AsyncDet(BaseDetector):
                  screen_conf_thr: float = 0.4,
                  max_stage1_crops: Optional[int] = None,
                  feature_expand: int = 1,
+                 local_p1: Optional[dict] = None,
                  score_alpha: float = 0.5,
                  score_beta: float = 1.0,
                  train_cfg: Optional[dict] = None,
@@ -85,6 +113,16 @@ class AsyncDet(BaseDetector):
         
         # --- Build Stage 2 (Fine Detection) ---
         self.neck = build_neck(neck)
+
+        # --- Optional local P1 reconstructed from selected raw image crops ---
+        self.local_p1_stem = None
+        self.local_p1_fpn_levels = 3  # P2-P4 from local FPN; P5 is dropped.
+        if local_p1 is not None:
+            local_p1 = local_p1.copy()
+            enabled = local_p1.pop('enabled', True)
+            self.local_p1_fpn_levels = local_p1.pop('fpn_levels', 3)
+            if enabled:
+                self.local_p1_stem = LocalP1Stem(**local_p1)
         
         # 为 bbox_head 设置 train_cfg 和 test_cfg
         bbox_head = bbox_head.copy()
@@ -103,6 +141,7 @@ class AsyncDet(BaseDetector):
         self.score_beta = score_beta
         self.train_cfg = train_cfg
         self.test_cfg = test_cfg
+        self._stage2_prior_cache = {}
         
         # 是否使用 Stage 1 预测结果作为 Stage 2 的训练 RoIs（包含负样本）
         # True: 使用 Stage 1 热力图预测（含 FP 负样本）
@@ -197,6 +236,346 @@ class AsyncDet(BaseDetector):
         
         valid_mask = torch.arange(num_rois, device=device)
         return tuple(cropped_features), valid_mask
+
+    def _image_crop(self,
+                    image: torch.Tensor,
+                    centers: torch.Tensor) -> torch.Tensor:
+        """Crop raw image patches for local P1 reconstruction.
+
+        Args:
+            image: Single-image tensor after data preprocessing, shape
+                (1, C, H, W).
+            centers: RoI centers in image pixel coordinates, shape (N, 2).
+
+        Returns:
+            Raw crops with shape (N, C, crop_size, crop_size).
+        """
+        device = image.device
+        num_rois = centers.shape[0]
+        if num_rois == 0:
+            return image.new_empty(
+                (0, image.shape[1], self.crop_size, self.crop_size))
+
+        half_crop = self.crop_size // 2
+        batch_idx = torch.zeros(num_rois, device=device)
+        x1 = centers[:, 0] - half_crop
+        y1 = centers[:, 1] - half_crop
+        x2 = centers[:, 0] + half_crop
+        y2 = centers[:, 1] + half_crop
+        rois = torch.stack([batch_idx, x1, y1, x2, y2], dim=1)
+
+        return roi_align(
+            image,
+            rois,
+            output_size=(self.crop_size, self.crop_size),
+            spatial_scale=1.0,
+            aligned=True)
+
+    def _build_stage2_features(self,
+                               fpn_features: Tuple[torch.Tensor, ...],
+                               image_crops: Optional[torch.Tensor] = None
+                               ) -> Tuple[torch.Tensor, ...]:
+        """Return FCOS features: original P2-P5 or local P1 plus P2-P4."""
+        if self.local_p1_stem is None:
+            return fpn_features
+        if image_crops is None:
+            raise ValueError('image_crops is required when local P1 is enabled.')
+
+        p1 = self.local_p1_stem(image_crops)
+        return (p1, *fpn_features[:self.local_p1_fpn_levels])
+
+    def _apply_final_nms(self,
+                         bboxes: torch.Tensor,
+                         scores: torch.Tensor,
+                         labels: torch.Tensor
+                         ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Apply one image-level NMS pass after all crop boxes are merged."""
+        if bboxes.numel() == 0:
+            dets = bboxes.new_empty((0, 5))
+            return dets, labels
+
+        test_cfg = self.test_cfg or {}
+        max_per_img = int(test_cfg.get('max_per_img', -1))
+        final_nms_pre = int(test_cfg.get(
+            'final_nms_pre', test_cfg.get('nms_pre', -1)))
+        if final_nms_pre > 0 and scores.numel() > final_nms_pre:
+            scores, topk_inds = scores.topk(final_nms_pre)
+            bboxes = bboxes[topk_inds]
+            labels = labels[topk_inds]
+
+        nms_cfg = test_cfg.get(
+            'nms', dict(type='truncated_nms', iou_threshold=0.5))
+        if nms_cfg is None:
+            dets, keep = batched_nms(bboxes, scores, labels, None)
+            if max_per_img > 0:
+                dets = dets[:max_per_img]
+                keep = keep[:max_per_img]
+            return dets, labels[keep]
+
+        nms_cfg = nms_cfg.copy()
+        nms_type = nms_cfg.get('type', 'nms')
+        if isinstance(nms_type, str):
+            normalized_nms_type = nms_type.lower()
+        else:
+            normalized_nms_type = nms_type
+
+        if normalized_nms_type in ('truncated_nms', 'truncated', 'tnms'):
+            nms_cfg.pop('type', None)
+            iou_thr = nms_cfg.pop(
+                'iou_threshold', nms_cfg.pop('iou_thr', 0.5))
+            ioi_thr = nms_cfg.pop(
+                'ioi_threshold', test_cfg.get('ioi_threshold', 0.3))
+            ioo_thr = nms_cfg.pop(
+                'ioo_threshold', test_cfg.get('ioo_threshold', 0.3))
+            class_agnostic = bool(nms_cfg.pop('class_agnostic', True))
+            max_num = int(nms_cfg.pop('max_num', max_per_img))
+            dets, keep = truncated_nms(
+                bboxes,
+                scores,
+                labels=labels,
+                iou_thr=iou_thr,
+                ioi_thr=ioi_thr,
+                ioo_thr=ioo_thr,
+                class_agnostic=class_agnostic,
+                max_num=max_num,
+                **nms_cfg)
+        else:
+            # Allow switching from truncated_nms to standard nms by changing
+            # only nms.type while leaving truncated-only keys in the config.
+            nms_cfg.pop('ioi_threshold', None)
+            nms_cfg.pop('ioo_threshold', None)
+            dets, keep = batched_nms(bboxes, scores, labels, nms_cfg)
+            if max_per_img > 0:
+                dets = dets[:max_per_img]
+                keep = keep[:max_per_img]
+
+        return dets, labels[keep]
+
+    def _get_stage2_priors(self,
+                           featmap_sizes: List[Tuple[int, int]],
+                           dtype: torch.dtype,
+                           device: torch.device) -> List[torch.Tensor]:
+        """Return cached local FCOS priors for fixed crop feature shapes."""
+        device_key = (device.type, device.index)
+        key = (tuple((int(h), int(w)) for h, w in featmap_sizes),
+               str(dtype), device_key)
+        cached = self._stage2_prior_cache.get(key)
+        if cached is not None:
+            return cached
+
+        priors = self.bbox_head.prior_generator.grid_priors(
+            featmap_sizes,
+            dtype=dtype,
+            device=device)
+        self._stage2_prior_cache[key] = priors
+        return priors
+
+    def _decode_stage2_predictions(self,
+                                   cls_scores: List[torch.Tensor],
+                                   bbox_preds: List[torch.Tensor],
+                                   centernesses: List[torch.Tensor],
+                                   crop_coords: torch.Tensor,
+                                   confidences: torch.Tensor
+                                   ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Decode all crop predictions in a batched path.
+
+        The generic dense-head postprocessor loops over every crop image. For
+        AsyncDet inference all crops share the same local image shape, so we can
+        filter and decode each FPN level as a batch and only run final NMS after
+        restoring candidates to the whole-image coordinate system.
+        """
+        head = self.bbox_head
+        if (getattr(head.loss_cls, 'custom_cls_channels', False)
+                or not getattr(head, 'use_sigmoid_cls', False)):
+            return self._decode_stage2_predictions_generic(
+                cls_scores, bbox_preds, centernesses, crop_coords, confidences)
+
+        num_crops = int(cls_scores[0].shape[0])
+        device = cls_scores[0].device
+        test_cfg = head.test_cfg if head.test_cfg is not None else self.test_cfg
+        test_cfg = test_cfg or {}
+        score_thr = float(test_cfg.get('score_thr', 0.0))
+        nms_pre = int(test_cfg.get('nms_pre', -1))
+        min_bbox_size = float(test_cfg.get('min_bbox_size', -1))
+        featmap_sizes = [score.shape[-2:] for score in cls_scores]
+        mlvl_priors = self._get_stage2_priors(
+            featmap_sizes,
+            dtype=cls_scores[0].dtype,
+            device=device)
+        crop_offsets = torch.stack(
+            (crop_coords[:, 0], crop_coords[:, 1],
+             crop_coords[:, 0], crop_coords[:, 1]),
+            dim=1)
+        stage1_weights = confidences.pow(self.score_alpha)
+
+        level_bboxes = []
+        level_scores = []
+        level_labels = []
+
+        for cls_score, bbox_pred, centerness, priors in zip(
+                cls_scores, bbox_preds, centernesses, mlvl_priors):
+            scores = cls_score.detach().permute(0, 2, 3, 1).reshape(
+                num_crops, -1, head.cls_out_channels).sigmoid()
+            bbox_pred = bbox_pred.detach().permute(0, 2, 3, 1).reshape(
+                num_crops, -1, head.bbox_coder.encode_size)
+            score_factors = centerness.detach().permute(0, 2, 3, 1).reshape(
+                num_crops, -1).sigmoid()
+
+            scores = scores.reshape(num_crops, -1)
+            num_points = bbox_pred.shape[1]
+            num_candidates = scores.shape[1]
+            if num_candidates == 0:
+                continue
+
+            if head.cls_out_channels == 1 and (
+                    nms_pre <= 0 or nms_pre >= num_candidates):
+                valid_mask = scores > score_thr
+                if not valid_mask.any():
+                    continue
+                crop_inds, prior_inds = torch.where(valid_mask)
+                decoded = head.bbox_coder.decode(
+                    priors[prior_inds],
+                    bbox_pred[crop_inds, prior_inds],
+                    max_shape=(self.crop_size, self.crop_size))
+
+                if min_bbox_size >= 0:
+                    wh = decoded[:, 2:4] - decoded[:, 0:2]
+                    keep = (wh[:, 0] > min_bbox_size) & (
+                        wh[:, 1] > min_bbox_size)
+                    if not keep.any():
+                        continue
+                    crop_inds = crop_inds[keep]
+                    prior_inds = prior_inds[keep]
+                    decoded = decoded[keep]
+
+                stage2_scores = (
+                    scores[crop_inds, prior_inds]
+                    * score_factors[crop_inds, prior_inds])
+                weighted_scores = stage1_weights[crop_inds] * stage2_scores.pow(
+                    self.score_beta)
+                level_bboxes.append(decoded + crop_offsets[crop_inds])
+                level_scores.append(weighted_scores)
+                level_labels.append(torch.zeros_like(crop_inds))
+                continue
+
+            valid_scores = torch.where(
+                scores > score_thr,
+                scores,
+                scores.new_full((), -torch.inf))
+            if nms_pre > 0 and nms_pre < num_candidates:
+                topk_scores, topk_inds = valid_scores.topk(nms_pre, dim=1)
+            else:
+                topk_scores = valid_scores
+                topk_inds = torch.arange(
+                    num_candidates, device=device).expand(num_crops, -1)
+
+            valid_mask = torch.isfinite(topk_scores)
+            if not valid_mask.any():
+                continue
+
+            labels = topk_inds % head.cls_out_channels
+            prior_inds = torch.div(
+                topk_inds, head.cls_out_channels, rounding_mode='floor')
+            if head.cls_out_channels == 1:
+                prior_inds = topk_inds
+                labels = topk_inds.new_zeros(topk_inds.shape)
+
+            gather_prior_inds = prior_inds.clamp(max=num_points - 1)
+            gathered_bbox_preds = bbox_pred.gather(
+                1, gather_prior_inds.unsqueeze(-1).expand(-1, -1, 4))
+            gathered_priors = priors[gather_prior_inds]
+            decoded = head.bbox_coder.decode(
+                gathered_priors,
+                gathered_bbox_preds,
+                max_shape=(self.crop_size, self.crop_size))
+
+            if min_bbox_size >= 0:
+                wh = decoded[..., 2:4] - decoded[..., 0:2]
+                valid_mask = valid_mask & (wh[..., 0] > min_bbox_size) & (
+                    wh[..., 1] > min_bbox_size)
+                if not valid_mask.any():
+                    continue
+
+            stage2_scores = topk_scores * score_factors.gather(
+                1, gather_prior_inds)
+            weighted_scores = (
+                stage1_weights[:, None] * stage2_scores.pow(self.score_beta))
+
+            decoded = decoded + crop_offsets[:, None, :]
+
+            level_bboxes.append(decoded[valid_mask])
+            level_scores.append(weighted_scores[valid_mask])
+            level_labels.append(labels[valid_mask])
+
+        if len(level_bboxes) == 0:
+            empty_bboxes = crop_coords.new_empty((0, 4))
+            empty_scores = confidences.new_empty((0,))
+            empty_labels = torch.empty((0,), dtype=torch.long, device=device)
+            return empty_bboxes, empty_scores, empty_labels
+
+        return (
+            torch.cat(level_bboxes, dim=0),
+            torch.cat(level_scores, dim=0),
+            torch.cat(level_labels, dim=0))
+
+    def _decode_stage2_predictions_generic(
+            self,
+            cls_scores: List[torch.Tensor],
+            bbox_preds: List[torch.Tensor],
+            centernesses: List[torch.Tensor],
+            crop_coords: torch.Tensor,
+            confidences: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fallback to the dense-head postprocessor for unsupported heads."""
+        num_crops = int(crop_coords.shape[0])
+        crop_data_samples = []
+        for _ in range(num_crops):
+            crop_sample = DetDataSample()
+            crop_sample.set_metainfo({
+                'img_shape': (self.crop_size, self.crop_size),
+                'ori_shape': (self.crop_size, self.crop_size),
+                'scale_factor': (1.0, 1.0),
+                'pad_shape': (self.crop_size, self.crop_size),
+            })
+            crop_data_samples.append(crop_sample)
+
+        results_list = self.bbox_head.predict_by_feat(
+            cls_scores,
+            bbox_preds,
+            centernesses,
+            batch_img_metas=[ds.metainfo for ds in crop_data_samples],
+            rescale=False,
+            with_nms=False)
+
+        final_bboxes = []
+        final_scores = []
+        final_labels = []
+        for crop_idx, result in enumerate(results_list):
+            if len(result.bboxes) == 0:
+                continue
+            bboxes = result.bboxes.clone()
+            offset_x, offset_y = crop_coords[crop_idx]
+            bboxes[:, 0] += offset_x
+            bboxes[:, 1] += offset_y
+            bboxes[:, 2] += offset_x
+            bboxes[:, 3] += offset_y
+            weighted_scores = (
+                confidences[crop_idx].pow(self.score_alpha)
+                * result.scores.pow(self.score_beta))
+            final_bboxes.append(bboxes)
+            final_scores.append(weighted_scores)
+            final_labels.append(result.labels)
+
+        if len(final_bboxes) == 0:
+            empty_bboxes = crop_coords.new_empty((0, 4))
+            empty_scores = confidences.new_empty((0,))
+            empty_labels = torch.empty(
+                (0,), dtype=torch.long, device=crop_coords.device)
+            return empty_bboxes, empty_scores, empty_labels
+        return (
+            torch.cat(final_bboxes, dim=0),
+            torch.cat(final_scores, dim=0),
+            torch.cat(final_labels, dim=0))
     
     def _get_rois_from_heatmap(self, 
                                 heatmap: torch.Tensor,
@@ -567,6 +946,10 @@ class AsyncDet(BaseDetector):
         for p in self.neck.parameters():
             if p.requires_grad:
                 stage2_dummy_loss = stage2_dummy_loss + p.sum() * 0.0
+        if self.local_p1_stem is not None:
+            for p in self.local_p1_stem.parameters():
+                if p.requires_grad:
+                    stage2_dummy_loss = stage2_dummy_loss + p.sum() * 0.0
         for p in self.bbox_head.parameters():
             if p.requires_grad:
                 stage2_dummy_loss = stage2_dummy_loss + p.sum() * 0.0
@@ -579,6 +962,7 @@ class AsyncDet(BaseDetector):
         
         # 收集所有图片的有效 crops 和对应的 GT
         all_cropped_features = [[] for _ in range(len(features))]  # 每层一个列表
+        all_image_crops = []
         all_crop_data_samples = []
         valid_img_count = 0
         
@@ -638,12 +1022,16 @@ class AsyncDet(BaseDetector):
             
             if len(valid_mask) == 0:
                 continue
+            centers = centers[valid_mask]
             
             valid_img_count += 1
             
             # 累积各层的 cropped features
             for level_idx in range(len(cropped_features)):
                 all_cropped_features[level_idx].append(cropped_features[level_idx])
+            if self.local_p1_stem is not None:
+                all_image_crops.append(
+                    self._image_crop(batch_inputs[img_idx:img_idx + 1], centers))
             
             # 计算 crop 左上角坐标并准备 GT
             crop_coords = self._get_crop_coords(centers)
@@ -693,6 +1081,10 @@ class AsyncDet(BaseDetector):
             
             # 一次性通过 Local FPN（保证 DDP 同步）
             fpn_features = self.neck(merged_features)
+            if self.local_p1_stem is not None:
+                image_crops = torch.cat(all_image_crops, dim=0)
+                fpn_features = self._build_stage2_features(
+                    fpn_features, image_crops)
             
             # 一次性计算 Stage 2 损失（保证 DDP 同步）
             stage2_loss = self.bbox_head.loss(fpn_features, all_crop_data_samples)
@@ -811,79 +1203,29 @@ class AsyncDet(BaseDetector):
 
             # --- Phase 4: Local FPN ---
             fpn_features = self.neck(cropped_features)
+            if self.local_p1_stem is not None:
+                image_crops = self._image_crop(img_inputs, centers)
+                fpn_features = self._build_stage2_features(
+                    fpn_features, image_crops)
 
             # --- Phase 5: Stage 2 Detection ---
             cls_scores, bbox_preds, centernesses = self.bbox_head(fpn_features)
 
-            # 构造切片的 batch_img_metas
-            num_crops = len(valid_mask)
-            crop_data_samples = []
-            for _ in range(num_crops):
-                crop_sample = DetDataSample()
-                crop_sample.set_metainfo({
-                    'img_shape': (self.crop_size, self.crop_size),
-                    'ori_shape': (self.crop_size, self.crop_size),
-                    'scale_factor': (1.0, 1.0),
-                    'pad_shape': (self.crop_size, self.crop_size),
-                })
-                crop_data_samples.append(crop_sample)
+            # --- Phase 6: Batched Decode + Coordinate Restore ---
+            final_bboxes, final_scores, final_labels = self._decode_stage2_predictions(
+                cls_scores, bbox_preds, centernesses, crop_coords, confidences)
 
-            batch_img_metas = [ds.metainfo for ds in crop_data_samples]
-
-            results_list = self.bbox_head.predict_by_feat(
-                cls_scores, bbox_preds, centernesses,
-                batch_img_metas=batch_img_metas,
-                rescale=False)
-
-            # --- Phase 6: Coordinate Restore ---
-            final_bboxes = []
-            final_scores = []
-            final_labels = []
-
-            for crop_idx, result in enumerate(results_list):
-                if len(result.bboxes) == 0:
-                    continue
-
-                bboxes = result.bboxes.clone()
-                offset_x, offset_y = crop_coords[crop_idx]
-
-                # 还原坐标
-                bboxes[:, 0] += offset_x
-                bboxes[:, 1] += offset_y
-                bboxes[:, 2] += offset_x
-                bboxes[:, 3] += offset_y
-
-                # Stage 1 置信度加权
-                stage1_conf = confidences[crop_idx]
-                stage2_scores = result.scores
-                weighted_scores = (stage1_conf ** self.score_alpha) * (stage2_scores ** self.score_beta)
-
-                final_bboxes.append(bboxes)
-                final_scores.append(weighted_scores)
-                final_labels.append(result.labels)
-
-            if len(final_bboxes) == 0:
+            if final_bboxes.numel() == 0:
                 data_sample.pred_instances = _empty_pred(img_inputs.device)
                 results.append(data_sample)
                 continue
 
-            final_bboxes = torch.cat(final_bboxes, dim=0)
-            final_scores = torch.cat(final_scores, dim=0)
-            final_labels = torch.cat(final_labels, dim=0)
-
-            # Truncated NMS (per-image)
-            nms_cfg = self.test_cfg.get('nms', dict(type='nms', iou_threshold=0.5)) if self.test_cfg else dict(type='nms', iou_threshold=0.5)
-            iou_thr = nms_cfg.get('iou_threshold', 0.5)
-            ioi_thr = self.test_cfg.get('ioi_threshold', 0.3) if self.test_cfg else 0.3
-            ioo_thr = self.test_cfg.get('ioo_threshold', 0.3) if self.test_cfg else 0.3
-
-            dets, keep = truncated_nms(
+            # One image-level post-processing pass after all crop candidates
+            # have been restored to global coordinates.
+            dets, final_labels = self._apply_final_nms(
                 final_bboxes.contiguous(),
                 final_scores.contiguous(),
-                iou_thr=iou_thr,
-                ioi_thr=ioi_thr,
-                ioo_thr=ioo_thr)
-            final_labels = final_labels[keep]
+                final_labels.contiguous())
 
             # Rescale (per-image)
             if rescale and 'scale_factor' in data_sample.metainfo:

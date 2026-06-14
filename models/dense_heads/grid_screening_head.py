@@ -5,7 +5,7 @@ from typing import Tuple, List, Any
 from mmengine.structures import InstanceData
 from mmengine.model import bias_init_with_prob
 
-from models.asyncdet_utils import CDCConv2d
+from models.layers import CDCConv2d
 from utils.builder import build_loss
 from .base_dense_head import BaseDenseHead
 

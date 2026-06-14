@@ -106,6 +106,85 @@ def multiclass_nms(
         return dets, labels[keep]
 
 
+def truncated_nms(bboxes: Tensor,
+                  scores: Tensor,
+                  labels: Optional[Tensor] = None,
+                  iou_thr: float = 0.5,
+                  ioi_thr: float = 0.3,
+                  ioo_thr: float = 0.3,
+                  crop_boundaries: Optional[Tensor] = None,
+                  class_agnostic: bool = True,
+                  max_num: int = -1,
+                  nms_pre: int = -1,
+                  eps: float = 1e-6,
+                  **kwargs) -> Tuple[Tensor, Tensor]:
+    """Vectorized Truncated NMS for merged crop detections.
+
+    A box is suppressed when any higher-score box triggers one of the rules:
+    high IoU, mostly contained by the higher-score box, or strong mutual
+    containment. This removes the old Python per-box loop.
+    """
+    if bboxes.numel() == 0:
+        empty_dets = torch.empty((0, 5), device=bboxes.device, dtype=bboxes.dtype)
+        empty_keep = torch.empty((0,), device=bboxes.device, dtype=torch.long)
+        return empty_dets, empty_keep
+
+    if labels is not None:
+        assert labels.shape[0] == bboxes.shape[0]
+
+    bboxes = bboxes.contiguous()
+    scores = scores.contiguous()
+    order = scores.argsort(descending=True)
+    if nms_pre > 0:
+        order = order[:nms_pre]
+    bboxes = bboxes[order]
+    scores = scores[order]
+    labels = labels[order] if labels is not None else None
+
+    num_boxes = bboxes.shape[0]
+    if num_boxes == 0:
+        empty_dets = torch.empty((0, 5), device=bboxes.device, dtype=bboxes.dtype)
+        empty_keep = torch.empty((0,), device=bboxes.device, dtype=torch.long)
+        return empty_dets, empty_keep
+
+    lt = torch.maximum(bboxes[:, None, :2], bboxes[None, :, :2])
+    rb = torch.minimum(bboxes[:, None, 2:], bboxes[None, :, 2:])
+    wh = (rb - lt).clamp(min=0)
+    inter_area = wh[..., 0] * wh[..., 1]
+
+    widths = (bboxes[:, 2] - bboxes[:, 0]).clamp(min=0)
+    heights = (bboxes[:, 3] - bboxes[:, 1]).clamp(min=0)
+    areas = (widths * heights).clamp(min=eps)
+    union_area = areas[:, None] + areas[None, :] - inter_area
+    iou = inter_area / union_area.clamp(min=eps)
+
+    ratio_m = inter_area / areas[:, None]
+    ratio_b = inter_area / areas[None, :]
+    suppress_matrix = (
+        (iou > iou_thr) |
+        (ratio_b > ioi_thr) |
+        ((ratio_m > ioi_thr) & (ratio_b > ioo_thr)))
+
+    if labels is not None and not class_agnostic:
+        suppress_matrix &= labels[:, None] == labels[None, :]
+
+    higher_score_mask = torch.triu(
+        torch.ones(
+            (num_boxes, num_boxes), dtype=torch.bool, device=bboxes.device),
+        diagonal=1)
+    suppress_matrix &= higher_score_mask
+
+    keep_indices = (~suppress_matrix.any(dim=0)).nonzero(
+        as_tuple=False).squeeze(1)
+    if max_num > 0:
+        keep_indices = keep_indices[:max_num]
+
+    original_keep = order[keep_indices]
+    dets = torch.cat(
+        [bboxes[keep_indices], scores[keep_indices].unsqueeze(1)], dim=1)
+    return dets, original_keep
+
+
 def fast_nms(
     multi_bboxes: Tensor,
     multi_scores: Tensor,

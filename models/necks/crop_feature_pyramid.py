@@ -58,19 +58,21 @@ class CropFeaturePyramid(BaseModule):
         
         self.start_level = start_level
         self.end_level = end_level
-        
+        self.used_backbone_levels = self.backbone_end_level - self.start_level
+        assert num_outs <= self.used_backbone_levels
+
         # Lateral convolutions (1x1)
         self.lateral_convs = nn.ModuleList()
         # FPN output convolutions (3x3, padding=0 消除边缘效应)
         self.fpn_convs = nn.ModuleList()
         
-        for i in range(self.start_level, self.backbone_end_level):
+        for out_idx, i in enumerate(range(self.start_level, self.backbone_end_level)):
             l_conv = nn.Conv2d(in_channels[i], out_channels, 1)
-            # 关键: padding=0 消除外扩的边缘像素
-            fpn_conv = nn.Conv2d(out_channels, out_channels, 3, padding=0)
             
             self.lateral_convs.append(l_conv)
-            self.fpn_convs.append(fpn_conv)
+            if out_idx < self.num_outs:
+                # 关键: padding=0 消除外扩的边缘像素
+                self.fpn_convs.append(nn.Conv2d(out_channels, out_channels, 3, padding=0))
     
     def forward(self, inputs: Tuple[torch.Tensor]) -> Tuple[torch.Tensor]:
         """
@@ -109,7 +111,7 @@ class CropFeaturePyramid(BaseModule):
         # 3. Output convolutions (3x3, padding=0)
         outs = [
             self.fpn_convs[i](laterals[i])
-            for i in range(used_backbone_levels)
+            for i in range(self.num_outs)
         ]
         
         return tuple(outs)

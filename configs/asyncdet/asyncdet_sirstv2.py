@@ -128,11 +128,16 @@ model = dict(
             debug=False)),
     test_cfg=dict(
         nms_pre=1000,
+        final_nms_pre=1000,
         min_bbox_size=0,
         score_thr=0.05,
-        nms=dict(type='nms', iou_threshold=0.5),
-        ioi_threshold=0.3,
-        ioo_threshold=0.3,
+        # Switch to standard NMS with: nms=dict(type='nms', iou_threshold=0.5)
+        nms=dict(
+            type='truncated_nms',
+            iou_threshold=0.5,
+            ioi_threshold=0.3,
+            ioo_threshold=0.3,
+            class_agnostic=True),
         max_per_img=100)
 )
 
