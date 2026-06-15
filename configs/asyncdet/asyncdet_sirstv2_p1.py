@@ -74,7 +74,7 @@ model = dict(
         out_channels=256,
         num_outs=3),
 
-    # ========== 从 raw crop 动态重建局部 P1，最终 Stage 2 使用 P1-P4 ==========
+    # ========== 从 raw crop C1 + top-down P2 融合局部 P1，最终 Stage 2 使用 P1-P4 ==========
     local_p1=dict(
         enabled=True,
         in_channels=3,
@@ -91,7 +91,7 @@ model = dict(
         stacked_convs=4,
         feat_channels=256,
 
-        # P1 来自 raw crop local stem，P2-P4 来自局部 FPN
+        # P1 来自 C1 lateral + upsample(P2)，P2-P4 来自局部 FPN
         strides=[2, 4, 8, 16],
 
         regress_ranges=(

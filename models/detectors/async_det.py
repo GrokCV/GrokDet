@@ -13,8 +13,9 @@ AsyncDet: 端到端异步检测器
 2. Stage 1: C5 → GridScreeningHead → Heatmap → RoIs
 3. Feature Crop: 根据 RoIs 从 C2-C5 切取局部特征块
 4. Local FPN: 局部特征融合 → P2, P3, P4, P5
-5. Stage 2: FCOSHead → 检测结果
-6. 坐标还原到原图
+5. Optional local P1: raw crop C1 + upsampled P2 → P1
+6. Stage 2: FCOSHead → 检测结果
+7. 坐标还原到原图
 """
 import torch
 import torch.nn as nn
@@ -56,6 +57,58 @@ class LocalP1Stem(nn.Module):
         return self.stem(image_crops)
 
 
+class LocalP1FPN(nn.Module):
+    """Build local P1 by fusing raw-crop C1 with top-down P2."""
+
+    def __init__(self,
+                 in_channels: int = 3,
+                 stem_channels: int = 64,
+                 mid_channels: int = 128,
+                 out_channels: int = 256):
+        super().__init__()
+        self.c1_lateral = nn.Sequential(
+            nn.Conv2d(
+                in_channels, stem_channels, 3, stride=2, padding=1, bias=False),
+            nn.GroupNorm(32, stem_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(
+                stem_channels, mid_channels, 3, stride=1, padding=1, bias=False),
+            nn.GroupNorm(32, mid_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(mid_channels, out_channels, 1))
+        self.p1_conv = nn.Conv2d(out_channels, out_channels, 3, padding=1)
+
+    def forward(self, image_crops: torch.Tensor,
+                p2: torch.Tensor) -> torch.Tensor:
+        c1 = self.c1_lateral(image_crops)
+        p2 = F.interpolate(p2, size=c1.shape[2:], mode='nearest')
+        return self.p1_conv(c1 + p2)
+
+
+class LocalC2P2Concat(nn.Module):
+    """Build an enhanced local P2 by concatenating cropped C2 with FPN P2."""
+
+    def __init__(self,
+                 c2_channels: int = 256,
+                 out_channels: int = 256):
+        super().__init__()
+        self.c2_lateral = nn.Sequential(
+            nn.Conv2d(c2_channels, out_channels, 3, padding=0, bias=False),
+            nn.GroupNorm(32, out_channels),
+            nn.ReLU(inplace=True))
+        self.fuse = nn.Sequential(
+            nn.Conv2d(out_channels * 2, out_channels, 3, padding=1, bias=False),
+            nn.GroupNorm(32, out_channels),
+            nn.ReLU(inplace=True))
+
+    def forward(self, cropped_c2: torch.Tensor,
+                p2: torch.Tensor) -> torch.Tensor:
+        c2 = self.c2_lateral(cropped_c2)
+        if p2.shape[2:] != c2.shape[2:]:
+            p2 = F.interpolate(p2, size=c2.shape[2:], mode='nearest')
+        return self.fuse(torch.cat([c2, p2], dim=1))
+
+
 class AsyncDet(BaseDetector):
     """共享 Backbone 的异步双阶段检测器
     
@@ -68,7 +121,7 @@ class AsyncDet(BaseDetector):
         screen_stride (int): Stage 1 特征图步长，默认 32
         screen_conf_thr (float): 筛选置信度阈值
         feature_expand (int): 特征切片外扩像素数，默认 1
-        local_p1 (dict): 从 raw crop 动态重建局部 P1 的配置；
+        local_p1 (dict): 从 raw crop C1 与 top-down P2 融合出局部 P1；
             为 None 时保持原始 P2-P5 检测。
         score_alpha (float): Stage 1 置信度加权指数
         score_beta (float): Stage 2 得分加权指数
@@ -114,15 +167,25 @@ class AsyncDet(BaseDetector):
         # --- Build Stage 2 (Fine Detection) ---
         self.neck = build_neck(neck)
 
-        # --- Optional local P1 reconstructed from selected raw image crops ---
+        # --- Optional local P1 from selected raw image crops/local C2 ---
         self.local_p1_stem = None
+        self.local_p1_mode = None
         self.local_p1_fpn_levels = 3  # P2-P4 from local FPN; P5 is dropped.
         if local_p1 is not None:
             local_p1 = local_p1.copy()
             enabled = local_p1.pop('enabled', True)
+            mode = local_p1.pop('mode', 'c1_p2_fuse')
             self.local_p1_fpn_levels = local_p1.pop('fpn_levels', 3)
             if enabled:
-                self.local_p1_stem = LocalP1Stem(**local_p1)
+                self.local_p1_mode = mode
+                if mode in ('c1', 'raw_c1', 'stem'):
+                    self.local_p1_stem = LocalP1Stem(**local_p1)
+                elif mode in ('c1_p2_fuse', 'c1_p2', 'fpn'):
+                    self.local_p1_stem = LocalP1FPN(**local_p1)
+                elif mode in ('c2_p2_concat', 'c2_concat', 'c2'):
+                    self.local_p1_stem = LocalC2P2Concat(**local_p1)
+                else:
+                    raise ValueError(f'Unsupported local_p1 mode: {mode}')
         
         # 为 bbox_head 设置 train_cfg 和 test_cfg
         bbox_head = bbox_head.copy()
@@ -240,7 +303,7 @@ class AsyncDet(BaseDetector):
     def _image_crop(self,
                     image: torch.Tensor,
                     centers: torch.Tensor) -> torch.Tensor:
-        """Crop raw image patches for local P1 reconstruction.
+        """Crop raw image patches for local P1 fusion.
 
         Args:
             image: Single-image tensor after data preprocessing, shape
@@ -273,15 +336,28 @@ class AsyncDet(BaseDetector):
 
     def _build_stage2_features(self,
                                fpn_features: Tuple[torch.Tensor, ...],
-                               image_crops: Optional[torch.Tensor] = None
+                               image_crops: Optional[torch.Tensor] = None,
+                               cropped_features: Optional[Tuple[torch.Tensor, ...]] = None
                                ) -> Tuple[torch.Tensor, ...]:
-        """Return FCOS features: original P2-P5 or local P1 plus P2-P4."""
+        """Return FCOS features: original P2-P5 or fused P1 plus P2-P4."""
         if self.local_p1_stem is None:
             return fpn_features
-        if image_crops is None:
-            raise ValueError('image_crops is required when local P1 is enabled.')
+        if len(fpn_features) == 0:
+            raise ValueError('P2 feature is required when local P1 is enabled.')
 
-        p1 = self.local_p1_stem(image_crops)
+        if self.local_p1_mode in ('c1', 'raw_c1', 'stem'):
+            if image_crops is None:
+                raise ValueError('image_crops is required for C1 local P1.')
+            p1 = self.local_p1_stem(image_crops)
+        elif self.local_p1_mode in ('c2_p2_concat', 'c2_concat', 'c2'):
+            if cropped_features is None or len(cropped_features) == 0:
+                raise ValueError('cropped C2 is required for C2+P2 fusion.')
+            p2 = self.local_p1_stem(cropped_features[0], fpn_features[0])
+            return (p2, *fpn_features[1:self.local_p1_fpn_levels])
+        else:
+            if image_crops is None:
+                raise ValueError('image_crops is required for C1+P2 local P1.')
+            p1 = self.local_p1_stem(image_crops, fpn_features[0])
         return (p1, *fpn_features[:self.local_p1_fpn_levels])
 
     def _apply_final_nms(self,
@@ -1029,7 +1105,8 @@ class AsyncDet(BaseDetector):
             # 累积各层的 cropped features
             for level_idx in range(len(cropped_features)):
                 all_cropped_features[level_idx].append(cropped_features[level_idx])
-            if self.local_p1_stem is not None:
+            if self.local_p1_mode in ('c1', 'raw_c1', 'stem',
+                                      'c1_p2_fuse', 'c1_p2', 'fpn'):
                 all_image_crops.append(
                     self._image_crop(batch_inputs[img_idx:img_idx + 1], centers))
             
@@ -1082,9 +1159,11 @@ class AsyncDet(BaseDetector):
             # 一次性通过 Local FPN（保证 DDP 同步）
             fpn_features = self.neck(merged_features)
             if self.local_p1_stem is not None:
-                image_crops = torch.cat(all_image_crops, dim=0)
+                image_crops = (
+                    torch.cat(all_image_crops, dim=0)
+                    if len(all_image_crops) > 0 else None)
                 fpn_features = self._build_stage2_features(
-                    fpn_features, image_crops)
+                    fpn_features, image_crops, merged_features)
             
             # 一次性计算 Stage 2 损失（保证 DDP 同步）
             stage2_loss = self.bbox_head.loss(fpn_features, all_crop_data_samples)
@@ -1204,9 +1283,13 @@ class AsyncDet(BaseDetector):
             # --- Phase 4: Local FPN ---
             fpn_features = self.neck(cropped_features)
             if self.local_p1_stem is not None:
-                image_crops = self._image_crop(img_inputs, centers)
+                image_crops = (
+                    self._image_crop(img_inputs, centers)
+                    if self.local_p1_mode in (
+                        'c1', 'raw_c1', 'stem',
+                        'c1_p2_fuse', 'c1_p2', 'fpn') else None)
                 fpn_features = self._build_stage2_features(
-                    fpn_features, image_crops)
+                    fpn_features, image_crops, cropped_features)
 
             # --- Phase 5: Stage 2 Detection ---
             cls_scores, bbox_preds, centernesses = self.bbox_head(fpn_features)
