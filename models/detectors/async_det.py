@@ -85,30 +85,6 @@ class LocalP1FPN(nn.Module):
         return self.p1_conv(c1 + p2)
 
 
-class LocalC2P2Concat(nn.Module):
-    """Build an enhanced local P2 by concatenating cropped C2 with FPN P2."""
-
-    def __init__(self,
-                 c2_channels: int = 256,
-                 out_channels: int = 256):
-        super().__init__()
-        self.c2_lateral = nn.Sequential(
-            nn.Conv2d(c2_channels, out_channels, 3, padding=0, bias=False),
-            nn.GroupNorm(32, out_channels),
-            nn.ReLU(inplace=True))
-        self.fuse = nn.Sequential(
-            nn.Conv2d(out_channels * 2, out_channels, 3, padding=1, bias=False),
-            nn.GroupNorm(32, out_channels),
-            nn.ReLU(inplace=True))
-
-    def forward(self, cropped_c2: torch.Tensor,
-                p2: torch.Tensor) -> torch.Tensor:
-        c2 = self.c2_lateral(cropped_c2)
-        if p2.shape[2:] != c2.shape[2:]:
-            p2 = F.interpolate(p2, size=c2.shape[2:], mode='nearest')
-        return self.fuse(torch.cat([c2, p2], dim=1))
-
-
 class AsyncDet(BaseDetector):
     """共享 Backbone 的异步双阶段检测器
     
@@ -167,7 +143,7 @@ class AsyncDet(BaseDetector):
         # --- Build Stage 2 (Fine Detection) ---
         self.neck = build_neck(neck)
 
-        # --- Optional local P1 from selected raw image crops/local C2 ---
+        # --- Optional local P1 from selected raw image crops ---
         self.local_p1_stem = None
         self.local_p1_mode = None
         self.local_p1_fpn_levels = 3  # P2-P4 from local FPN; P5 is dropped.
@@ -182,8 +158,6 @@ class AsyncDet(BaseDetector):
                     self.local_p1_stem = LocalP1Stem(**local_p1)
                 elif mode in ('c1_p2_fuse', 'c1_p2', 'fpn'):
                     self.local_p1_stem = LocalP1FPN(**local_p1)
-                elif mode in ('c2_p2_concat', 'c2_concat', 'c2'):
-                    self.local_p1_stem = LocalC2P2Concat(**local_p1)
                 else:
                     raise ValueError(f'Unsupported local_p1 mode: {mode}')
         
@@ -336,8 +310,7 @@ class AsyncDet(BaseDetector):
 
     def _build_stage2_features(self,
                                fpn_features: Tuple[torch.Tensor, ...],
-                               image_crops: Optional[torch.Tensor] = None,
-                               cropped_features: Optional[Tuple[torch.Tensor, ...]] = None
+                               image_crops: Optional[torch.Tensor] = None
                                ) -> Tuple[torch.Tensor, ...]:
         """Return FCOS features: original P2-P5 or fused P1 plus P2-P4."""
         if self.local_p1_stem is None:
@@ -349,11 +322,6 @@ class AsyncDet(BaseDetector):
             if image_crops is None:
                 raise ValueError('image_crops is required for C1 local P1.')
             p1 = self.local_p1_stem(image_crops)
-        elif self.local_p1_mode in ('c2_p2_concat', 'c2_concat', 'c2'):
-            if cropped_features is None or len(cropped_features) == 0:
-                raise ValueError('cropped C2 is required for C2+P2 fusion.')
-            p2 = self.local_p1_stem(cropped_features[0], fpn_features[0])
-            return (p2, *fpn_features[1:self.local_p1_fpn_levels])
         else:
             if image_crops is None:
                 raise ValueError('image_crops is required for C1+P2 local P1.')
@@ -1289,7 +1257,7 @@ class AsyncDet(BaseDetector):
                         'c1', 'raw_c1', 'stem',
                         'c1_p2_fuse', 'c1_p2', 'fpn') else None)
                 fpn_features = self._build_stage2_features(
-                    fpn_features, image_crops, cropped_features)
+                    fpn_features, image_crops)
 
             # --- Phase 5: Stage 2 Detection ---
             cls_scores, bbox_preds, centernesses = self.bbox_head(fpn_features)
