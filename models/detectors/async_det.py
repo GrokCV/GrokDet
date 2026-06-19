@@ -1131,7 +1131,7 @@ class AsyncDet(BaseDetector):
                     torch.cat(all_image_crops, dim=0)
                     if len(all_image_crops) > 0 else None)
                 fpn_features = self._build_stage2_features(
-                    fpn_features, image_crops, merged_features)
+                    fpn_features, image_crops)
             
             # 一次性计算 Stage 2 损失（保证 DDP 同步）
             stage2_loss = self.bbox_head.loss(fpn_features, all_crop_data_samples)

@@ -40,5 +40,5 @@ model = dict(
         max_per_img=100))
 
 # C1 stem has a higher memory footprint than the parent P2-P5 config.
-train_dataloader = dict(batch_size=8, num_workers=8)
-val_dataloader = dict(batch_size=8, num_workers=8)
+train_dataloader = dict(batch_size=6, num_workers=8)
+val_dataloader = dict(batch_size=6, num_workers=8)

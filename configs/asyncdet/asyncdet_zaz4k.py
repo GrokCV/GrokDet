@@ -110,7 +110,7 @@ model = dict(
     crop_size=64,
     screen_stride=32,
     screen_conf_thr=TEST_THRESHOLD,
-    max_stage1_crops=64,
+    max_stage1_crops=96,
     feature_expand=1,
 
     score_alpha=1.0,
@@ -179,8 +179,8 @@ val_pipeline = [
 
 # 4. 数据加载器 (ZAZ4K 路径配置)
 train_dataloader = dict(
-    batch_size=16,
-    num_workers=16,
+    batch_size=12,
+    num_workers=12,
     persistent_workers=True,
     sampler=dict(type='DefaultSampler', shuffle=True),
     dataset=dict(
@@ -193,8 +193,8 @@ train_dataloader = dict(
         pipeline=train_pipeline))
 
 val_dataloader = dict(
-    batch_size=16,
-    num_workers=16,
+    batch_size=12,
+    num_workers=12,
     persistent_workers=True,
     drop_last=False,
     sampler=dict(type='DefaultSampler', shuffle=False),
