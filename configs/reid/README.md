@@ -1,6 +1,6 @@
 # Training a ReID Model
 
-You may want to train a ReID model for multiple object tracking or other applications. We support ReID model training in MMDetection, which is built upon [MMPretrain](https://github.com/open-mmlab/mmpretrain).
+GrokDet provides a local ReID training stack for multiple object tracking and other embedding applications. It uses the vendored MMEngine base model and GrokDet's explicit builders without requiring MMPreTrain.
 
 ### 1. Development Environment Setup
 

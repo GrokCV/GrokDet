@@ -5,13 +5,9 @@ from typing import List, Optional, Tuple, Union
 import torch
 import torch.nn as nn
 
-try:
-    import mmpretrain
-    from mmpretrain.evaluation.metrics import Accuracy
-except ImportError:
-    mmpretrain = None
-
 from mmengine.model import BaseModule
+
+from models.losses import accuracy
 
 from structures import ReIDDataSample
 from utils.builder import build_loss
@@ -54,10 +50,6 @@ class LinearReIDHead(BaseModule):
                  topk: Union[int, Tuple[int]] = (1, ),
                  init_cfg: Union[dict, List[dict]] = dict(
                      type='Normal', layer='Linear', mean=0, std=0.01, bias=0)):
-        if mmpretrain is None:
-            raise RuntimeError('Please run "pip install openmim" and '
-                               'run "mim install mmpretrain" to '
-                               'install mmpretrain first.')
         super(LinearReIDHead, self).__init__(init_cfg=init_cfg)
 
         assert isinstance(topk, (int, tuple))
@@ -159,7 +151,9 @@ class LinearReIDHead(BaseModule):
             feats_bn = self.bn(feats)
             cls_score = self.classifier(feats_bn)
             losses['ce_loss'] = self.loss_cls(cls_score, gt_label)
-            acc = Accuracy.calculate(cls_score, gt_label, topk=self.topk)
+            acc = accuracy(cls_score, gt_label, topk=self.topk)
+            if isinstance(acc, torch.Tensor):
+                acc = (acc, )
             losses.update(
                 {f'accuracy_top-{k}': a
                  for k, a in zip(self.topk, acc)})

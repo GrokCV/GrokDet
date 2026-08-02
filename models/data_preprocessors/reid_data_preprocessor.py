@@ -1,22 +1,43 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import math
 from numbers import Number
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn.functional as F
 from mmengine.model import BaseDataPreprocessor
 from mmengine.model.utils import stack_batch
 
-# from mmdet.registry import MODELS
+def cat_batch_labels(labels: List[torch.Tensor]
+                     ) -> Tuple[torch.Tensor, List[int]]:
+    """Concatenate per-sample labels and retain split boundaries."""
+    if not labels:
+        raise ValueError('labels must contain at least one tensor.')
+    labels = [label.reshape(-1) for label in labels]
+    split_indices = []
+    offset = 0
+    for label in labels[:-1]:
+        offset += label.numel()
+        split_indices.append(offset)
+    return torch.cat(labels), split_indices
 
-try:
-    import mmpretrain
-    from mmpretrain.models.utils.batch_augments import RandomBatchAugment
-    from mmpretrain.structures import (batch_label_to_onehot, cat_batch_labels,
-                                       tensor_split)
-except ImportError:
-    mmpretrain = None
+
+def tensor_split(tensor: torch.Tensor,
+                 split_indices: List[int]) -> Tuple[torch.Tensor, ...]:
+    """Split a tensor at cumulative sample boundaries."""
+    return torch.tensor_split(tensor, split_indices)
+
+
+def batch_label_to_onehot(batch_label: torch.Tensor,
+                          split_indices: List[int],
+                          num_classes: int) -> torch.Tensor:
+    """Convert possibly multi-label samples to batched one-hot scores."""
+    labels = tensor_split(batch_label, split_indices)
+    scores = batch_label.new_zeros(
+        (len(labels), num_classes), dtype=torch.float32)
+    for index, label in enumerate(labels):
+        scores[index, label.long()] = 1
+    return scores
 
 
 def stack_batch_scores(elements, device=None):
@@ -74,7 +95,7 @@ class ReIDDataPreprocessor(BaseDataPreprocessor):
         num_classes (int, optional): The number of classes. Defaults to None.
         batch_augments (dict, optional): The batch augmentations settings,
             including "augments" and "probs". For more details, see
-            :class:`mmpretrain.models.RandomBatchAugment`.
+            batch augment implementations.
     """
 
     def __init__(self,
@@ -86,10 +107,6 @@ class ReIDDataPreprocessor(BaseDataPreprocessor):
                  to_onehot: bool = False,
                  num_classes: Optional[int] = None,
                  batch_augments: Optional[dict] = None):
-        if mmpretrain is None:
-            raise RuntimeError('Please run "pip install openmim" and '
-                               'run "mim install mmpretrain" to '
-                               'install mmpretrain first.')
         super().__init__()
         self.pad_size_divisor = pad_size_divisor
         self.pad_value = pad_value
@@ -110,14 +127,9 @@ class ReIDDataPreprocessor(BaseDataPreprocessor):
             self._enable_normalize = False
 
         if batch_augments is not None:
-            self.batch_augments = RandomBatchAugment(**batch_augments)
-            if not self.to_onehot:
-                from mmengine.logging import MMLogger
-                MMLogger.get_current_instance().info(
-                    'Because batch augmentations are enabled, the data '
-                    'preprocessor automatically enables the `to_onehot` '
-                    'option to generate one-hot format labels.')
-                self.to_onehot = True
+            raise NotImplementedError(
+                'Local ReIDDataPreprocessor does not support MMPreTrain '
+                'batch augments yet.')
         else:
             self.batch_augments = None
 
@@ -135,6 +147,14 @@ class ReIDDataPreprocessor(BaseDataPreprocessor):
         inputs = self.cast_data(data['inputs'])
 
         if isinstance(inputs, torch.Tensor):
+            # ReID triplet sampling packs all identities into one dataset
+            # item, and the dataloader adds an outer batch dimension.
+            if inputs.ndim == 5:
+                if inputs.size(0) != 1:
+                    raise ValueError(
+                        '5D ReID inputs require an outer batch size of 1.')
+                inputs = inputs[0]
+
             # The branch if use `default_collate` as the collate_fn in the
             # dataloader.
 
@@ -180,8 +200,8 @@ class ReIDDataPreprocessor(BaseDataPreprocessor):
                                  self.pad_value)
 
         data_samples = data.get('data_samples', None)
-        sample_item = data_samples[0] if data_samples is not None else None
-        if 'gt_label' in sample_item:
+        sample_item = data_samples[0] if data_samples else None
+        if sample_item is not None and 'gt_label' in sample_item:
             gt_labels = [sample.gt_label for sample in data_samples]
             gt_labels_tensor = [gt_label.label for gt_label in gt_labels]
             batch_label, label_indices = cat_batch_labels(gt_labels_tensor)

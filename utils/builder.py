@@ -330,6 +330,26 @@ def build_reid(cfg: Dict) -> nn.Module:
     return build_from_config(cfg, ['models.reid'])
 
 
+def build_reid_neck(cfg: Dict) -> nn.Module:
+    """Build a ReID-specific feature neck."""
+    if isinstance(cfg, nn.Module):
+        return cfg
+    if not isinstance(cfg, dict):
+        raise TypeError(
+            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+    return build_from_config(cfg, ['models.reid'])
+
+
+def build_reid_head(cfg: Dict) -> nn.Module:
+    """Build a ReID-specific embedding head."""
+    if isinstance(cfg, nn.Module):
+        return cfg
+    if not isinstance(cfg, dict):
+        raise TypeError(
+            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+    return build_from_config(cfg, ['models.reid'])
+
+
 def build_pipeline(pipeline_cfg: List[Dict]) -> List:
     """Build data processing pipeline.
     

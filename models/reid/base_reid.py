@@ -2,26 +2,55 @@
 from typing import List, Optional
 
 import torch
-
-try:
-    import mmpretrain
-    from mmpretrain.models.classifiers import ImageClassifier
-except ImportError:
-    mmpretrain = None
-    ImageClassifier = object
+import torch.nn as nn
+from mmengine.model import BaseModel
 
 from structures import ReIDDataSample
+from utils.builder import (build_backbone, build_reid_head,
+                           build_reid_neck)
 
 
-class BaseReID(ImageClassifier):
-    """Base model for re-identification."""
+class BaseReID(BaseModel):
+    """Local image-classifier composition used by ReID models."""
 
-    def __init__(self, *args, **kwargs):
-        if mmpretrain is None:
-            raise RuntimeError('Please run "pip install openmim" and '
-                               'run "mim install mmpretrain" to '
-                               'install mmpretrain first.')
-        super().__init__(*args, **kwargs)
+    def __init__(self, backbone, neck=None, head=None,
+                 data_preprocessor=None, init_cfg=None):
+        super().__init__(data_preprocessor=data_preprocessor, init_cfg=init_cfg)
+        self.backbone = (backbone if isinstance(backbone, nn.Module) else
+                         build_backbone(backbone))
+        self.neck = (neck if isinstance(neck, nn.Module) else
+                     build_reid_neck(neck)) if neck is not None else None
+        self.head = (head if isinstance(head, nn.Module) else
+                     build_reid_head(head)) if head is not None else None
+
+    @property
+    def with_neck(self) -> bool:
+        return self.neck is not None
+
+    @property
+    def with_head(self) -> bool:
+        return self.head is not None
+
+    def extract_feat(self, inputs: torch.Tensor, stage: str = 'neck'):
+        if stage not in ('backbone', 'neck'):
+            raise ValueError(f'Unsupported ReID feature stage: {stage}')
+        feats = self.backbone(inputs)
+        if stage == 'backbone':
+            return feats
+        if self.with_neck:
+            feats = self.neck(feats)
+        return feats
+
+    def loss(self, inputs, data_samples):
+        if not self.with_head:
+            raise RuntimeError('ReID loss requires a head.')
+        return self.head.loss(self.extract_feat(inputs), data_samples)
+
+    def predict(self, inputs, data_samples=None, **kwargs):
+        if not self.with_head:
+            raise RuntimeError('ReID prediction requires a head.')
+        return self.head.predict(self.extract_feat(inputs), data_samples,
+                                 **kwargs)
 
     def forward(self,
                 inputs: torch.Tensor,
@@ -57,7 +86,17 @@ class BaseReID(ImageClassifier):
               :obj:`ReIDDataSample`.
             - If ``mode="loss"``, return a dict of tensor.
         """
-        if len(inputs.size()) == 5:
+        if inputs.ndim == 5:
             assert inputs.size(0) == 1
             inputs = inputs[0]
-        return super().forward(inputs, data_samples, mode)
+        if mode == 'tensor':
+            feats = self.extract_feat(inputs)
+            return self.head(feats) if self.with_head else feats
+        if mode == 'loss':
+            if data_samples is None:
+                raise ValueError('data_samples are required in loss mode.')
+            return self.loss(inputs, data_samples)
+        if mode == 'predict':
+            return self.predict(inputs, data_samples)
+        raise RuntimeError(
+            f'Invalid mode "{mode}". Expected tensor, loss or predict.')
