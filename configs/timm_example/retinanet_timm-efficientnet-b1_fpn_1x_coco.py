@@ -4,15 +4,10 @@ _base_ = [
     '../_base_/schedules/schedule_1x.py', '../_base_/default_runtime.py'
 ]
 
-# please install mmpretrain
-# import mmpretrain.models to trigger register_module in mmpretrain
-custom_imports = dict(
-    imports=['mmpretrain.models'], allow_failed_imports=False)
-
 model = dict(
     backbone=dict(
         _delete_=True,
-        type='mmpretrain.TIMMBackbone',
+        type='TIMMBackbone',
         model_name='efficientnet_b1',
         features_only=True,
         pretrained=True,

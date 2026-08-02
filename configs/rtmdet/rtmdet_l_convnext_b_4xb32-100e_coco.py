@@ -1,8 +1,5 @@
 _base_ = './rtmdet_l_8xb32-300e_coco.py'
 
-custom_imports = dict(
-    imports=['mmpretrain.models'], allow_failed_imports=False)
-
 norm_cfg = dict(type='GN', num_groups=32)
 checkpoint_file = 'https://download.openmmlab.com/mmclassification/v0/convnext/convnext-base_in21k-pre-3rdparty_in1k-384px_20221219-4570f792.pth'  # noqa
 model = dict(
@@ -16,7 +13,7 @@ model = dict(
         batch_augments=None),
     backbone=dict(
         _delete_=True,
-        type='mmpretrain.ConvNeXt',
+        type='ConvNeXt',
         arch='base',
         out_indices=[1, 2, 3],
         drop_path_rate=0.7,

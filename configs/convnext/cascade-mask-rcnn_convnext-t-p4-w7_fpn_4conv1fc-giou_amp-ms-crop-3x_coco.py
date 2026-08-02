@@ -4,16 +4,12 @@ _base_ = [
     '../_base_/schedules/schedule_1x.py', '../_base_/default_runtime.py'
 ]
 
-# please install mmpretrain
-# import mmpretrain.models to trigger register_module in mmpretrain
-custom_imports = dict(
-    imports=['mmpretrain.models'], allow_failed_imports=False)
 checkpoint_file = 'https://download.openmmlab.com/mmclassification/v0/convnext/downstream/convnext-tiny_3rdparty_32xb128-noema_in1k_20220301-795e9634.pth'  # noqa
 
 model = dict(
     backbone=dict(
         _delete_=True,
-        type='mmpretrain.ConvNeXt',
+        type='ConvNeXt',
         arch='tiny',
         out_indices=[0, 1, 2, 3],
         drop_path_rate=0.4,
