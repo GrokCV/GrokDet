@@ -10,11 +10,9 @@ except ImportError:
     mmpretrain = None
     ImageClassifier = object
 
-from mmdet.registry import MODELS
-from mmdet.structures import ReIDDataSample
+from structures import ReIDDataSample
 
 
-@MODELS.register_module()
 class BaseReID(ImageClassifier):
     """Base model for re-identification."""
 

@@ -3,13 +3,12 @@ from typing import Dict, Optional
 
 from torch import Tensor
 
-from mmdet.registry import MODELS
-from mmdet.structures import SampleList, TrackSampleList
-from mmdet.utils import OptConfigType, OptMultiConfig
+from structures import SampleList, TrackSampleList
+from utils import OptConfigType, OptMultiConfig
+from utils.builder import build_detector, build_tracker
 from .base import BaseMOTModel
 
 
-@MODELS.register_module()
 class ByteTrack(BaseMOTModel):
     """ByteTrack: Multi-Object Tracking by Associating Every Detection Box.
 
@@ -34,10 +33,10 @@ class ByteTrack(BaseMOTModel):
         super().__init__(data_preprocessor, init_cfg)
 
         if detector is not None:
-            self.detector = MODELS.build(detector)
+            self.detector = build_detector(detector)
 
         if tracker is not None:
-            self.tracker = MODELS.build(tracker)
+            self.tracker = build_tracker(tracker)
 
     def loss(self, inputs: Tensor, data_samples: SampleList, **kwargs) -> dict:
         """Calculate losses from a batch of inputs and data samples.

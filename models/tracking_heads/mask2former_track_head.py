@@ -13,17 +13,16 @@ from mmengine.model.weight_init import caffe2_xavier_init
 from mmengine.structures import InstanceData
 from torch import Tensor
 
-from mmdet.models.dense_heads import AnchorFreeHead, MaskFormerHead
-from mmdet.models.utils import get_uncertain_point_coords_with_randomness
-from mmdet.registry import MODELS, TASK_UTILS
-from mmdet.structures import TrackDataSample, TrackSampleList
-from mmdet.structures.mask import mask2bbox
-from mmdet.utils import (ConfigType, InstanceList, OptConfigType,
-                         OptMultiConfig, reduce_mean)
+from models.dense_heads import AnchorFreeHead, MaskFormerHead
+from models.utils import get_uncertain_point_coords_with_randomness
+from structures import TrackDataSample, TrackSampleList
+from structures.mask import mask2bbox
+from utils import (ConfigType, InstanceList, OptConfigType,
+                   OptMultiConfig, reduce_mean)
 from ..layers import Mask2FormerTransformerDecoder
+from utils.builder import build_layer, build_loss, build_taskutils
 
 
-@MODELS.register_module()
 class Mask2FormerTrackHead(MaskFormerHead):
     """Implements the Mask2Former head.
 
@@ -115,7 +114,7 @@ class Mask2FormerTrackHead(MaskFormerHead):
             in_channels=in_channels,
             feat_channels=feat_channels,
             out_channels=out_channels)
-        self.pixel_decoder = MODELS.build(pixel_decoder_)
+        self.pixel_decoder = build_layer(pixel_decoder_)
         self.transformer_decoder = Mask2FormerTransformerDecoder(
             **transformer_decoder)
         self.decoder_embed_dims = self.transformer_decoder.embed_dims
@@ -130,7 +129,7 @@ class Mask2FormerTrackHead(MaskFormerHead):
                         feat_channels, self.decoder_embed_dims, kernel_size=1))
             else:
                 self.decoder_input_projs.append(nn.Identity())
-        self.decoder_positional_encoding = MODELS.build(positional_encoding)
+        self.decoder_positional_encoding = build_layer(positional_encoding)
         self.query_embed = nn.Embedding(self.num_queries, feat_channels)
         self.query_feat = nn.Embedding(self.num_queries, feat_channels)
         # from low resolution to high resolution
@@ -146,8 +145,8 @@ class Mask2FormerTrackHead(MaskFormerHead):
         self.test_cfg = test_cfg
         self.train_cfg = train_cfg
         if train_cfg:
-            self.assigner = TASK_UTILS.build(self.train_cfg.assigner)
-            self.sampler = TASK_UTILS.build(
+            self.assigner = build_taskutils(self.train_cfg.assigner)
+            self.sampler = build_taskutils(
                 # self.train_cfg.sampler, default_args=dict(context=self))
                 self.train_cfg['sampler'],
                 default_args=dict(context=self))
@@ -157,9 +156,9 @@ class Mask2FormerTrackHead(MaskFormerHead):
                 'importance_sample_ratio', 0.75)
 
         self.class_weight = loss_cls.class_weight
-        self.loss_cls = MODELS.build(loss_cls)
-        self.loss_mask = MODELS.build(loss_mask)
-        self.loss_dice = MODELS.build(loss_dice)
+        self.loss_cls = build_loss(loss_cls)
+        self.loss_mask = build_loss(loss_mask)
+        self.loss_dice = build_loss(loss_dice)
 
     def init_weights(self) -> None:
         for m in self.decoder_input_projs:

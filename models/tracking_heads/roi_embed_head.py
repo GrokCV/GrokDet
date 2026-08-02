@@ -9,13 +9,12 @@ from mmengine.model import BaseModule
 from torch import Tensor
 from torch.nn.modules.utils import _pair
 
-from mmdet.models.losses import accuracy
-from mmdet.models.task_modules import SamplingResult
-from mmdet.models.task_modules.tracking import embed_similarity
-from mmdet.registry import MODELS
+from models.losses import accuracy
+from models.task_modules import SamplingResult
+from models.task_modules.tracking import embed_similarity
+from utils.builder import build_loss
 
 
-@MODELS.register_module()
 class RoIEmbedHead(BaseModule):
     """The roi embed head.
 
@@ -55,7 +54,7 @@ class RoIEmbedHead(BaseModule):
                  conv_cfg: Optional[dict] = None,
                  norm_cfg: Optional[dict] = None,
                  loss_match: dict = dict(
-                     type='mmdet.CrossEntropyLoss',
+                     type='CrossEntropyLoss',
                      use_sigmoid=False,
                      loss_weight=1.0),
                  init_cfg: Optional[dict] = None,
@@ -71,7 +70,7 @@ class RoIEmbedHead(BaseModule):
         self.fc_out_channels = fc_out_channels
         self.conv_cfg = conv_cfg
         self.norm_cfg = norm_cfg
-        self.loss_match = MODELS.build(loss_match)
+        self.loss_match = build_loss(loss_match)
         self.fp16_enabled = False
 
         if self.with_avg_pool:

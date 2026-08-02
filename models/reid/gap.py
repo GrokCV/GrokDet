@@ -3,10 +3,8 @@ import torch
 import torch.nn as nn
 from mmengine.model import BaseModule
 
-from mmdet.registry import MODELS
 
 
-@MODELS.register_module()
 class GlobalAveragePooling(BaseModule):
     """Global Average Pooling neck.
 

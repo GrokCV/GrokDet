@@ -5,13 +5,13 @@ from typing import List, Optional, Tuple
 from mmengine.model import BaseModule
 from torch import Tensor
 
-from mmdet.registry import MODELS, TASK_UTILS
-from mmdet.structures import TrackSampleList
-from mmdet.structures.bbox import bbox2roi
-from mmdet.utils import InstanceList
+from structures import TrackSampleList
+from structures.bbox import bbox2roi
+from utils import InstanceList
+from utils.builder import build_head, build_taskutils
+from .roi_embed_head import RoIEmbedHead
 
 
-@MODELS.register_module()
 class RoITrackHead(BaseModule, metaclass=ABCMeta):
     """The roi track head.
 
@@ -49,16 +49,20 @@ class RoITrackHead(BaseModule, metaclass=ABCMeta):
 
     def init_embed_head(self, roi_extractor, embed_head) -> None:
         """Initialize ``embed_head``"""
-        self.roi_extractor = MODELS.build(roi_extractor)
-        self.embed_head = MODELS.build(embed_head)
+        self.roi_extractor = build_head(roi_extractor)
+        embed_head_cfg = embed_head.copy()
+        embed_head_type = str(embed_head_cfg.pop('type')).split('.')[-1]
+        if embed_head_type != 'RoIEmbedHead':
+            raise ValueError(f'Unsupported RoI embed head: {embed_head_type}')
+        self.embed_head = RoIEmbedHead(**embed_head_cfg)
 
     def init_assigner_sampler(self) -> None:
         """Initialize assigner and sampler."""
         self.bbox_assigner = None
         self.bbox_sampler = None
         if self.train_cfg:
-            self.bbox_assigner = TASK_UTILS.build(self.train_cfg.assigner)
-            self.bbox_sampler = TASK_UTILS.build(
+            self.bbox_assigner = build_taskutils(self.train_cfg.assigner)
+            self.bbox_sampler = build_taskutils(
                 self.train_cfg.sampler, default_args=dict(context=self))
 
     @property

@@ -4,13 +4,13 @@ from typing import Optional
 import torch
 from torch import Tensor
 
-from mmdet.models.mot import BaseMOTModel
-from mmdet.registry import MODELS
-from mmdet.structures import TrackSampleList
-from mmdet.utils import OptConfigType, OptMultiConfig
+from models.mot.base import BaseMOTModel
+from structures import TrackSampleList
+from utils import OptConfigType, OptMultiConfig
+from utils.builder import build_detector, build_tracker
+from models.tracking_heads import build_tracking_head
 
 
-@MODELS.register_module()
 class MaskTrackRCNN(BaseMOTModel):
     """Video Instance Segmentation.
 
@@ -37,14 +37,14 @@ class MaskTrackRCNN(BaseMOTModel):
         super().__init__(data_preprocessor, init_cfg)
 
         if detector is not None:
-            self.detector = MODELS.build(detector)
+            self.detector = build_detector(detector)
         assert hasattr(self.detector, 'roi_head'), \
             'MaskTrack R-CNN only supports two stage detectors.'
 
         if track_head is not None:
-            self.track_head = MODELS.build(track_head)
+            self.track_head = build_tracking_head(track_head)
         if tracker is not None:
-            self.tracker = MODELS.build(tracker)
+            self.tracker = build_tracker(tracker)
 
     def loss(self, inputs: Tensor, data_samples: TrackSampleList,
              **kwargs) -> dict:

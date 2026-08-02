@@ -4,13 +4,12 @@ from typing import Dict, Optional
 
 from torch import Tensor
 
-from mmdet.registry import MODELS
-from mmdet.structures import TrackSampleList
-from mmdet.utils import OptConfigType, OptMultiConfig
+from structures import TrackSampleList
+from utils import OptConfigType, OptMultiConfig
+from utils.builder import build_detector, build_tracker
 from .base import BaseMOTModel
 
 
-@MODELS.register_module()
 class OCSORT(BaseMOTModel):
     """OCOSRT: Observation-Centric SORT: Rethinking SORT for Robust
     Multi-Object Tracking
@@ -33,10 +32,10 @@ class OCSORT(BaseMOTModel):
         super().__init__(data_preprocessor, init_cfg)
 
         if detector is not None:
-            self.detector = MODELS.build(detector)
+            self.detector = build_detector(detector)
 
         if tracker is not None:
-            self.tracker = MODELS.build(tracker)
+            self.tracker = build_tracker(tracker)
 
     def loss(self, inputs: Tensor, data_samples: TrackSampleList,
              **kwargs) -> dict:

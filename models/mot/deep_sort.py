@@ -3,13 +3,13 @@ from typing import Optional
 
 from torch import Tensor
 
-from mmdet.registry import MODELS
-from mmdet.structures import TrackSampleList
-from mmdet.utils import OptConfigType
+from structures import TrackSampleList
+from utils import OptConfigType
+from utils.builder import build_detector, build_tracker
+from models.reid import build_reid
 from .base import BaseMOTModel
 
 
-@MODELS.register_module()
 class DeepSORT(BaseMOTModel):
     """Simple online and realtime tracking with a deep association metric.
 
@@ -35,13 +35,13 @@ class DeepSORT(BaseMOTModel):
         super().__init__(data_preprocessor, init_cfg)
 
         if detector is not None:
-            self.detector = MODELS.build(detector)
+            self.detector = build_detector(detector)
 
         if reid is not None:
-            self.reid = MODELS.build(reid)
+            self.reid = build_reid(reid)
 
         if tracker is not None:
-            self.tracker = MODELS.build(tracker)
+            self.tracker = build_tracker(tracker)
 
         self.preprocess_cfg = data_preprocessor
 

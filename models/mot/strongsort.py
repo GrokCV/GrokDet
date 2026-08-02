@@ -5,13 +5,12 @@ import numpy as np
 from mmengine.structures import InstanceData
 from torch import Tensor
 
-from mmdet.registry import MODELS, TASK_UTILS
-from mmdet.structures import TrackSampleList
-from mmdet.utils import OptConfigType
+from structures import TrackSampleList
+from utils import OptConfigType
+from utils.builder import build_taskutils
 from .deep_sort import DeepSORT
 
 
-@MODELS.register_module()
 class StrongSORT(DeepSORT):
     """StrongSORT: Make DeepSORT Great Again.
 
@@ -42,10 +41,10 @@ class StrongSORT(DeepSORT):
         super().__init__(detector, reid, tracker, data_preprocessor, init_cfg)
 
         if cmc is not None:
-            self.cmc = TASK_UTILS.build(cmc)
+            self.cmc = build_taskutils(cmc)
 
         if postprocess_model is not None:
-            self.postprocess_model = TASK_UTILS.build(postprocess_model)
+            self.postprocess_model = build_taskutils(postprocess_model)
 
     @property
     def with_cmc(self):

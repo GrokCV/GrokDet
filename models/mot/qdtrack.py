@@ -4,13 +4,13 @@ from typing import Optional, Union
 import torch
 from torch import Tensor
 
-from mmdet.registry import MODELS
-from mmdet.structures import TrackSampleList
-from mmdet.utils import OptConfigType, OptMultiConfig
+from structures import TrackSampleList
+from utils import OptConfigType, OptMultiConfig
+from utils.builder import build_detector, build_tracker
+from models.tracking_heads import build_tracking_head
 from .base import BaseMOTModel
 
 
-@MODELS.register_module()
 class QDTrack(BaseMOTModel):
     """Quasi-Dense Similarity Learning for Multiple Object Tracking.
 
@@ -39,13 +39,13 @@ class QDTrack(BaseMOTModel):
                  init_cfg: OptMultiConfig = None):
         super().__init__(data_preprocessor, init_cfg)
         if detector is not None:
-            self.detector = MODELS.build(detector)
+            self.detector = build_detector(detector)
 
         if track_head is not None:
-            self.track_head = MODELS.build(track_head)
+            self.track_head = build_tracking_head(track_head)
 
         if tracker is not None:
-            self.tracker = MODELS.build(tracker)
+            self.tracker = build_tracker(tracker)
 
         self.freeze_detector = freeze_detector
         if self.freeze_detector:

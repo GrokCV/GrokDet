@@ -3,13 +3,13 @@ from typing import Optional, Union
 
 from torch import Tensor
 
-from mmdet.models.mot import BaseMOTModel
-from mmdet.registry import MODELS
-from mmdet.structures import TrackDataSample, TrackSampleList
-from mmdet.utils import OptConfigType, OptMultiConfig
+from models.mot.base import BaseMOTModel
+from structures import TrackDataSample, TrackSampleList
+from utils import OptConfigType, OptMultiConfig
+from utils.builder import build_backbone
+from models.tracking_heads import build_tracking_head
 
 
-@MODELS.register_module()
 class Mask2FormerVideo(BaseMOTModel):
     r"""Implementation of `Masked-attention Mask
     Transformer for Universal Image Segmentation
@@ -31,14 +31,14 @@ class Mask2FormerVideo(BaseMOTModel):
                  track_head: Optional[dict] = None,
                  data_preprocessor: OptConfigType = None,
                  init_cfg: OptMultiConfig = None):
-        super(BaseMOTModel, self).__init__(
+        super().__init__(
             data_preprocessor=data_preprocessor, init_cfg=init_cfg)
 
         if backbone is not None:
-            self.backbone = MODELS.build(backbone)
+            self.backbone = build_backbone(backbone)
 
         if track_head is not None:
-            self.track_head = MODELS.build(track_head)
+            self.track_head = build_tracking_head(track_head)
 
         self.num_classes = self.track_head.num_classes
 

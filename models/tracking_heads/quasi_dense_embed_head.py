@@ -8,12 +8,11 @@ from mmengine.model import BaseModule
 from torch import Tensor
 from torch.nn.modules.utils import _pair
 
-from mmdet.models.task_modules import SamplingResult
-from mmdet.registry import MODELS
+from models.task_modules import SamplingResult
 from ..task_modules.tracking import embed_similarity
+from utils.builder import build_loss
 
 
-@MODELS.register_module()
 class QuasiDenseEmbedHead(BaseModule):
     """The quasi-dense roi embed head.
 
@@ -84,9 +83,9 @@ class QuasiDenseEmbedHead(BaseModule):
 
         self.fc_embed = nn.Linear(self.last_layer_dim, embed_channels)
         self.softmax_temp = softmax_temp
-        self.loss_track = MODELS.build(loss_track)
+        self.loss_track = build_loss(loss_track)
         if loss_track_aux is not None:
-            self.loss_track_aux = MODELS.build(loss_track_aux)
+            self.loss_track_aux = build_loss(loss_track_aux)
         else:
             self.loss_track_aux = None
 

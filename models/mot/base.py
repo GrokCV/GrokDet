@@ -5,12 +5,10 @@ from typing import Dict, List, Tuple, Union
 from mmengine.model import BaseModel
 from torch import Tensor
 
-from mmdet.registry import MODELS
-from mmdet.structures import OptTrackSampleList, TrackSampleList
-from mmdet.utils import OptConfigType, OptMultiConfig
+from structures import OptTrackSampleList, TrackSampleList
+from utils import OptConfigType, OptMultiConfig
 
 
-@MODELS.register_module()
 class BaseMOTModel(BaseModel, metaclass=ABCMeta):
     """Base class for multiple object tracking.
 

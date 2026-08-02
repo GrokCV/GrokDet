@@ -13,12 +13,11 @@ except ImportError:
 
 from mmengine.model import BaseModule
 
-from mmdet.registry import MODELS
-from mmdet.structures import ReIDDataSample
+from structures import ReIDDataSample
+from utils.builder import build_loss
 from .fc_module import FcModule
 
 
-@MODELS.register_module()
 class LinearReIDHead(BaseModule):
     """Linear head for re-identification.
 
@@ -78,9 +77,18 @@ class LinearReIDHead(BaseModule):
         elif not isinstance(num_classes, int):
             raise TypeError('The num_classes must be a current number, '
                             'if there is cross entropy loss.')
-        self.loss_cls = MODELS.build(loss_cls) if loss_cls else None
-        self.loss_triplet = MODELS.build(loss_triplet) \
-            if loss_triplet else None
+        if loss_cls:
+            loss_cls = loss_cls.copy()
+            loss_cls['type'] = str(loss_cls['type']).split('.')[-1]
+            self.loss_cls = build_loss(loss_cls)
+        else:
+            self.loss_cls = None
+        if loss_triplet:
+            loss_triplet = loss_triplet.copy()
+            loss_triplet['type'] = str(loss_triplet['type']).split('.')[-1]
+            self.loss_triplet = build_loss(loss_triplet)
+        else:
+            self.loss_triplet = None
 
         self.num_fcs = num_fcs
         self.in_channels = in_channels
