@@ -7,7 +7,7 @@ Usage:
 Training: 3-stage (warmup 12ep → refiner_supervised 4ep → GRPO 12ep, 28ep total).
 """
 _base_ = [
-    '../_base_/datasets/adascope_densesirst.py',
+    '../_base_/datasets/densesirst.py',
     '../_base_/schedules/schedule_1x.py',
     '../_base_/default_runtime.py',
 ]
