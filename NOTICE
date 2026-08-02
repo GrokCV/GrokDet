@@ -1,0 +1,25 @@
+GrokDet
+Copyright 2026 GrokCV contributors
+
+This product includes software developed by OpenMMLab.
+
+GrokDet contains software derived from and substantial modifications to:
+
+- MMDetection (https://github.com/open-mmlab/mmdetection)
+  Copyright 2018-2023 OpenMMLab. All rights reserved.
+- MMCV (https://github.com/open-mmlab/mmcv)
+  Copyright OpenMMLab. All rights reserved.
+- MMEngine (https://github.com/open-mmlab/mmengine)
+  Copyright 2018-2023 OpenMMLab. All rights reserved.
+
+Those OpenMMLab projects are distributed under the Apache License,
+Version 2.0. GrokDet retains applicable copyright and attribution notices
+from the upstream source files.
+
+Except where a file or THIRD_PARTY_LICENSES.md states otherwise, GrokDet is
+licensed under the Apache License, Version 2.0. Some vendored MMCV operations
+are subject to separate NVIDIA license terms and are not relicensed under the
+Apache License, Version 2.0.
+
+GrokDet is an independent project. It is not affiliated with, sponsored by,
+or endorsed by OpenMMLab.

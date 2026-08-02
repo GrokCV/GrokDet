@@ -109,6 +109,7 @@ setup(
     keywords='computer vision',
     packages=find_packages(include=['mmcv', 'mmcv.*']),
     include_package_data=True,
+    license_files=['LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES.md'],
     python_requires='>=3.8',
     install_requires=['packaging'],
     ext_modules=get_extensions(),
