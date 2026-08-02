@@ -19,16 +19,25 @@
 
 ## 👁️ Overview
 
-**GrokDet** is a modular framework for visual detection research and engineering validation. It is designed to help researchers turn new architectures, training strategies, and task formulations into reliable experiments through an execution path that remains clear from configuration to evaluation.
+GrokDet is a modular framework for visual detection research and engineering validation, built on top of MMDetection. It extends MMDetection's component system to bring object detection, instance segmentation, visual object tracking, and vision-language detection into a single, configuration-driven research environment.
 
-The framework follows a configuration-driven workflow and brings object detection, instance segmentation, visual object tracking, and vision-language detection into one research environment. Model construction, data loading, optimization, training loops, hooks, evaluation, distributed execution, and checkpointing are organized as explicit parts of the system rather than hidden behind a single orchestration layer.
+Model construction, data loading, optimization, training, evaluation, distributed execution, and checkpointing are implemented as explicit, inspectable components to keep the path from configuration to evaluation transparent and easy to trace.
 
-GrokDet is also the shared implementation platform for **GrokCV**. As the project evolves, methods developed by the group will be released here with consistent code organization, reproducible configurations, model weights, evaluation results, and citation information.
+GrokDet is also the shared implementation platform for **GrokCV**. As the project evolves, methods developed by the group will be released here.
 
-> [!IMPORTANT]
-> GrokDet is not intended to be a static collection of existing detectors. Its central goal is to provide a readable, extensible, and research-oriented foundation on which new detection methods can be developed and maintained.
 
-GrokDet was initially adapted from MMDetection and retains selected model and configuration assets. Its ongoing development, however, is centered on GrokDet's own explicit component system, lightweight runtime, and the research methods contributed by GrokCV.
+>[!IMPORTANT]
+>GrokDet guarantees full runnability and verification only for methods developed and maintained by GrokCV. Most methods inherited from MMDetection are expected to work in principle, but given their sheer number and variety, we recommend users verify correctness independently before relying on results from these methods in critical applications.
+
+## 🔬 GrokCV Research Hub
+
+GrokDet will serve as the common home for research produced by GrokCV. New methods will be added through a consistent release format rather than as isolated code drops.
+
+| Method | Task | Paper | Brief Introduction |
+| :--- | :--- | :---: | :--- |
+| [**Poseidon-300K**](https://github.com/GrokCV/Poseidon-300K) | Underwater Object Detection and VQA |  | A large-scale underwater perception benchmark comprising 84K+ images, 300K+ object instances across 19 categories, and 258K underwater-specific VQA pairs. It also introduces HistEqDet, a learnable feature-enhancement detector designed to improve feature discriminability under severe underwater degradation. |
+| [**AdaScope**](https://github.com/GrokCV/AdaScope) | Infrared Small Target Detection |  | An asynchronous coarse-to-fine detector for infrared small targets with arbitrary spatial distributions. AdaScope reformulates coarse localization as spatial presence classification and employs a reinforcement-learning refiner to adaptively allocate contextual regions for accurate detection. |
+
 
 ## ✨ Highlights
 
@@ -74,25 +83,6 @@ experiment config
       └── evaluation              # evaluators, metrics, and functional utilities
 ```
 
-### Design principles
-
-- **Readable:** where a component comes from and how it is constructed should be easy to trace.
-- **Debuggable:** training and testing should be possible to follow step by step.
-- **Extensible:** a new method should fit naturally into the component and configuration system.
-- **Maintainable:** runtime logic, research models, data assets, and low-level operators should have clear boundaries.
-- **Reproducible:** a released method should include enough configuration and evaluation context to be rebuilt and verified.
-
-| Module | Responsibility |
-| :--- | :--- |
-| `train.py` | End-to-end training entry and experiment orchestration |
-| `test.py` | Model testing, evaluation, prediction export, and visualization |
-| `runtime/` | Training and validation loops, hooks, logging, distributed execution, and checkpoints |
-| `utils/` | Explicit component catalogs and domain-specific builders |
-| `models/` | Detectors, backbones, necks, heads, losses, trackers, and task modules |
-| `datasets/` | Datasets, transforms, samplers, and data utilities |
-| `evaluation/` | Evaluators, metrics, and evaluation utilities |
-| `configs/` | Reproducible model and experiment configurations |
-
 A detailed account of the current implementation and its capability boundaries is available in the [framework analysis](docs/grokdet_framework_analysis.md).
 
 ## 🔬 GrokCV Research Hub
@@ -111,20 +101,6 @@ A complete method release is expected to provide:
 - pretrained weights and practical inference examples;
 - citation information and a visible update history.
 
-## 🧭 Scope
-
-The repository currently contains model and configuration assets across several visual detection tasks.
-
-| Area | Representative models and capabilities |
-| :--- | :--- |
-| **Object detection** | Faster R-CNN, Cascade R-CNN, RetinaNet, FCOS, ATSS, TOOD, RTMDet, YOLOX, DETR, DINO, and more |
-| **Instance and panoptic segmentation** | Mask R-CNN, Cascade Mask R-CNN, SOLO, SOLOv2, CondInst, Mask2Former, and more |
-| **Visual object tracking** | SORT, DeepSORT, StrongSORT, ByteTrack, OC-SORT, QDTrack, and more |
-| **Vision-language detection** | GLIP, Grounding DINO, and related components |
-| **Training infrastructure** | Single- and multi-GPU execution, epoch/iteration loops, evaluation, hooks, logging, and checkpoint recovery |
-
-> [!NOTE]
-> GrokDet is being migrated and validated continuously. The presence of a configuration in the repository does not necessarily mean that it has completed full regression testing against the current runtime. Run a construction check and a small-scale training experiment before committing to a large run.
 
 ## 🚀 Getting Started
 
@@ -137,7 +113,7 @@ cd GrokDet
 
 ### 2. Create an environment
 
-Python 3.12 is recommended for the example setup:
+Python 3.10+ is recommended for the example setup:
 
 ```bash
 conda create -n grokdet python=3.12 -y
@@ -159,7 +135,7 @@ For CUDA 12.8:
 pip install torch torchvision torchaudio \
   --index-url https://download.pytorch.org/whl/cu128
 ```
-
+GrokDet has also been tested successfully on an NVIDIA GeForce RTX 5090 with CUDA 13.x.
 ### 4. Install dependencies and build GrokDet
 
 ```bash
@@ -167,11 +143,13 @@ pip install scipy pyyaml opencv-python pycocotools tqdm matplotlib \
   future tensorboard rich termcolor addict yapf shapely terminaltables \
   fairscale jsonlines nltk pycocoevalcap transformers seaborn lap \
   motmetrics scikit-image ninja
+```
+The command below builds the C++/CUDA operators from source during installation, which may take several minutes. Make sure that your PyTorch build, CUDA Toolkit, compiler, and other build dependencies are mutually compatible; you may need to adjust their versions or the build configuration for your local environment.
 
+```bash
 pip install -v -e . --no-build-isolation
 ```
 
-The final command compiles the C++/CUDA operators included in the repository. Make sure the CUDA Toolkit, PyTorch CUDA build, and compiler are mutually compatible.
 
 ### 5. Prepare data
 
@@ -184,50 +162,39 @@ data/coco/
 └── val2017/
 ```
 
-The COCO 2017 download helper is available at `tools/download_coco2017.sh`. Update `data_root` in the selected configuration when using another location.
 
 ## 🏋️ Training
 
 Single-GPU training:
 
 ```bash
-python train.py configs/faster_rcnn/faster-rcnn_r50_fpn_1x_coco.py \
-  --device cuda:0 \
-  --work-dir work_dirs/faster_rcnn_r50
+python train.py <config>
 ```
 
 Multi-GPU training:
 
 ```bash
-torchrun --nproc_per_node=4 train.py CONFIG.py --launcher pytorch
+torchrun --nproc_per_node=4 train.py <config> --launcher pytorch
 ```
 
 Continue an interrupted experiment or initialize a new one from pretrained weights:
 
 ```bash
-python train.py CONFIG.py --resume-from CHECKPOINT.pth
-python train.py CONFIG.py --load-from PRETRAINED.pth
+python train.py <config> --resume-from CHECKPOINT.pth
+python train.py <config> --load-from PRETRAINED.pth
 ```
 
 ## 🧪 Testing and Evaluation
 
 ```bash
 # Evaluate a checkpoint
-python test.py CONFIG.py CHECKPOINT.pth --device cuda:0
+python test.py <config> CHECKPOINT.pth
 
 # Export predictions
-python test.py CONFIG.py CHECKPOINT.pth --out predictions.pkl
+python test.py <config> CHECKPOINT.pth --out predictions.pkl
 
 # Render predictions
-python test.py CONFIG.py CHECKPOINT.pth --show-dir work_dirs/visualizations
-```
-
-To inspect configuration health in bulk:
-
-```bash
-python tools/check_all_configs.py \
-  --progress-interval 100 \
-  --output-json work_dirs/config_health_report.json
+python test.py <config> CHECKPOINT.pth --show-dir work_dirs/visualizations
 ```
 
 ## 🧩 Extending GrokDet
@@ -271,7 +238,8 @@ Please open an [issue](https://github.com/GrokCV/GrokDet/issues) to discuss prob
 
 ## 🙏 Acknowledgements
 
-GrokDet's early implementation was adapted from [MMDetection](https://github.com/open-mmlab/mmdetection) and reuses selected low-level capabilities from [MMCV](https://github.com/open-mmlab/mmcv) and [MMEngine](https://github.com/open-mmlab/mmengine). We thank the contributors to these projects and to the broader open-source computer vision community.
+GrokDet originated from [MMDetection](https://github.com/open-mmlab/mmdetection).Its initial codebase is derived from MMDetection and shares most of its core code assets. It also relies on low-level utilities from [MMCV](https://github.com/open-mmlab/mmcv) and [MMEngine](https://github.com/open-mmlab/mmengine). We thank the contributors of these projects and the broader open-source computer vision community.
+
 
 ---
 
