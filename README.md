@@ -11,7 +11,6 @@
 [![Status](https://img.shields.io/badge/Status-Active%20Development-7B61FF)](https://github.com/GrokCV/GrokDet)
 [![GitHub stars](https://img.shields.io/github/stars/GrokCV/GrokDet?style=flat&color=F7B32B)](https://github.com/GrokCV/GrokDet/stargazers)
 
-[Overview](#overview) · [Highlights](#highlights) · [Architecture](#architecture) · [Research Hub](#grokcv-research-hub) · [Get Started](#getting-started) · [Roadmap](#roadmap)
 
 </div>
 
@@ -35,7 +34,7 @@ GrokDet will serve as the common home for research produced by GrokCV. New metho
 
 | Method | Task | Paper | Brief Introduction |
 | :--- | :--- | :---: | :--- |
-| [**Poseidon-300K**](https://github.com/GrokCV/Poseidon-300K) | Underwater Object Detection and VQA |  | A large-scale underwater perception benchmark comprising 84K+ images, 300K+ object instances across 19 categories, and 258K underwater-specific VQA pairs. It also introduces HistEqDet, a learnable feature-enhancement detector designed to improve feature discriminability under severe underwater degradation. |
+| [**Poseidon-300K**](https://github.com/GrokCV/Poseidon-300K) | Underwater Object Detection Dataset |  | A large-scale underwater perception benchmark comprising 84K+ images, 300K+ object instances across 19 categories, and 258K underwater-specific VQA pairs. It also introduces HistEqDet, a learnable feature-enhancement detector designed to improve feature discriminability under severe underwater degradation. |
 | [**AdaScope**](https://github.com/GrokCV/AdaScope) | Infrared Small Target Detection |  | An asynchronous coarse-to-fine detector for infrared small targets with arbitrary spatial distributions. AdaScope reformulates coarse localization as spatial presence classification and employs a reinforcement-learning refiner to adaptively allocate contextual regions for accurate detection. |
 
 
@@ -85,21 +84,6 @@ experiment config
 
 A detailed account of the current implementation and its capability boundaries is available in the [framework analysis](docs/grokdet_framework_analysis.md).
 
-## 🔬 GrokCV Research Hub
-
-GrokDet will serve as the common home for research produced by GrokCV. New methods will be added through a consistent release format rather than as isolated code drops.
-
-| Method | Task | Paper | Configs | Weights | Status |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Coming Soon** | Detection | — | — | — | 🚧 In development |
-
-A complete method release is expected to provide:
-
-- a concise explanation of the method and its main design choices;
-- reproducible training and evaluation configurations;
-- results on the primary benchmarks used in the paper;
-- pretrained weights and practical inference examples;
-- citation information and a visible update history.
 
 
 ## 🚀 Getting Started
