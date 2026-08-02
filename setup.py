@@ -86,7 +86,7 @@ def get_extensions():
     if not op_files:
         raise RuntimeError('No C++/CUDA source files found under mmcv/ops/csrc/pytorch')
 
-    os.environ.setdefault('MAX_JOBS', os.getenv('MAX_JOBS', '4'))
+    os.environ.setdefault('MAX_JOBS', os.getenv('MAX_JOBS', '8'))
 
     ext_ops = extension(
         name=ext_name,
