@@ -15,12 +15,15 @@ flowchart TD
     subgraph Runtime["GrokDet 外层"]
         TRAIN["train.py<br/>CLI + 训练主编排"]
         RT["runtime/<br/>context / hooks / loops / builders"]
-        BUILDER["utils/builder.py<br/>build_detector / build_head / build_dataset ..."]
+        BUILDER["utils/builder.py<br/>build_model / domain build_* / build_dataset ..."]
         CATALOG["utils/explicit_catalogs.py<br/>静态模块映射 + __all__ catalog"]
     end
 
     subgraph Assets["模型与数据资产"]
         DET["models/detectors"]
+        MOT["models/mot"]
+        VIS["models/vis"]
+        REID["models/reid"]
         BACK["models/backbones"]
         HEAD["models/dense_heads / roi_heads / seg_heads"]
         DATA["datasets / transforms"]
@@ -38,8 +41,8 @@ flowchart TD
     RT --> BUILDER
     RT --> MMENG
     BUILDER --> CATALOG
-    CATALOG --> DET & BACK & HEAD & DATA & EVAL
-    DET & BACK & HEAD --> MMCV & MMENG
+    CATALOG --> DET & MOT & VIS & REID & BACK & HEAD & DATA & EVAL
+    DET & MOT & VIS & REID & BACK & HEAD --> MMCV & MMENG
     DATA & EVAL --> MMENG
 ```
 
@@ -65,8 +68,8 @@ GrokDet 的外层构建不依赖 MMDet 的 `@MODELS.register_module()` 装饰器
 
 ```text
 配置 dict(type='FasterRCNN', ...)
-    -> build_detector(cfg)
-    -> build_from_config(cfg, search_paths=['models.detectors'])
+    -> build_model(cfg)
+    -> build_from_config(cfg, search_paths=['models.detectors', 'models.mot', 'models.vis', 'models.reid'])
     -> get_explicit_catalog('models.detectors')
     -> 在 package.__all__ 暴露的符号中查找 FasterRCNN
     -> cls(**cfg)
@@ -156,7 +159,7 @@ sequenceDiagram
     M->>M: parse args / Config.fromfile
     M->>M: init distributed / resolve device
     M->>M: prepare work_dir / logger
-    M->>Model: build_detector + init_weights/load wrapper
+    M->>Model: build_model + init_weights/load wrapper
     M->>M: build datasets + dataloaders
     M->>M: build optim_wrapper + param_schedulers
     M->>H: build_runtime_hooks

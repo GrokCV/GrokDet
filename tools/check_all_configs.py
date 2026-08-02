@@ -3,7 +3,7 @@
 
 This script validates configs by running two stages:
 1) Config.fromfile
-2) build_detector(cfg.model)
+2) build_model(cfg.model)
 Usage:
 python tools/check_all_configs.py --progress-interval 100 --examples-per-group 10 --output-json work_dirs/config_health_report.json
 
@@ -28,12 +28,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from mmengine.config import Config  # noqa: E402
-from utils.builder import build_detector  # noqa: E402
+from utils.builder import build_model  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description='Batch check configs with Config.fromfile + build_detector')
+        description='Batch check configs with Config.fromfile + build_model')
     parser.add_argument(
         '--configs-root',
         default='configs',
@@ -202,13 +202,13 @@ def main() -> int:
             continue
 
         try:
-            _ = build_detector(model_cfg)
+            _ = build_model(model_cfg)
             stats['passed'] += 1
         except Exception as exc:
             category, group_key, root = classify_exception(exc)
             item = {
                 'config': cfg_rel,
-                'stage': 'build_detector',
+                'stage': 'build_model',
                 'category': category,
                 'group': group_key,
                 'error_type': type(root).__name__,
@@ -221,7 +221,7 @@ def main() -> int:
             else:
                 other_groups[group_key].append(item)
             stats['failed'] += 1
-            stats['failed_build_detector'] += 1
+            stats['failed_build_model'] += 1
 
         if args.progress_interval > 0 and idx % args.progress_interval == 0:
             print(f'[PROGRESS] {idx}/{total}, failed={stats["failed"]}, passed={stats["passed"]}')
@@ -232,7 +232,7 @@ def main() -> int:
     print(f'failed: {stats["failed"]}')
     print(f'skipped_no_model: {stats["skipped_no_model"]}')
     print(f'failed_fromfile: {stats["failed_fromfile"]}')
-    print(f'failed_build_detector: {stats["failed_build_detector"]}')
+    print(f'failed_build_model: {stats["failed_build_model"]}')
 
     if missing_groups:
         print('\n=== Missing Module/Symbol Groups ===')

@@ -261,6 +261,25 @@ def build_head(cfg: Dict) -> nn.Module:
     return build_from_config(cfg, head_search_paths)
 
 
+TOP_LEVEL_MODEL_PATHS = (
+    'models.detectors',
+    'models.mot',
+    'models.vis',
+    'models.reid',
+)
+
+
+def build_model(cfg: Dict) -> nn.Module:
+    """Build a top-level detector, MOT, VIS, or ReID model."""
+    if isinstance(cfg, nn.Module):
+        return cfg
+    if not isinstance(cfg, dict):
+        raise TypeError(
+            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+
+    return build_from_config(cfg, TOP_LEVEL_MODEL_PATHS)
+
+
 def build_detector(cfg: Dict) -> nn.Module:
     """Build detector.
     
@@ -290,6 +309,25 @@ def build_tracker(cfg: Dict) -> nn.Module:
         raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
 
     return build_from_config(cfg, ['models.trackers'])
+
+
+def build_tracking_head(cfg: Dict) -> nn.Module:
+    """Build a trainable tracking head."""
+    if not isinstance(cfg, dict):
+        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+
+    return build_from_config(cfg, ['models.tracking_heads'])
+
+
+def build_reid(cfg: Dict) -> nn.Module:
+    """Build a ReID model."""
+    if isinstance(cfg, nn.Module):
+        return cfg
+    if not isinstance(cfg, dict):
+        raise TypeError(
+            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+
+    return build_from_config(cfg, ['models.reid'])
 
 
 def build_pipeline(pipeline_cfg: List[Dict]) -> List:

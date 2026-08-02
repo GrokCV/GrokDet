@@ -6,8 +6,7 @@ from torch import Tensor
 from models.mot.base import BaseMOTModel
 from structures import TrackDataSample, TrackSampleList
 from utils import OptConfigType, OptMultiConfig
-from utils.builder import build_backbone
-from models.tracking_heads import build_tracking_head
+from utils.builder import build_backbone, build_tracking_head
 
 
 class Mask2FormerVideo(BaseMOTModel):

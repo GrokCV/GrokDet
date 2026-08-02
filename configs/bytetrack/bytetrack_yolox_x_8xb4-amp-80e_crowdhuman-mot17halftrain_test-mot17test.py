@@ -1,5 +1,5 @@
 _base_ = [
-    './bytetrack/bytetrack_yolox_x_8xb4-amp-80e_crowdhuman-'
+    './bytetrack_yolox_x_8xb4-amp-80e_crowdhuman-'
     'mot17halftrain_test-mot17halfval.py'
 ]
 
@@ -9,7 +9,7 @@ test_dataloader = dict(
         ann_file='annotations/test_cocoformat.json',
         data_prefix=dict(img_path='test')))
 test_evaluator = dict(
-    type='MOTChallengeMetrics',
+    type='MOTChallengeMetric',
     postprocess_tracklet_cfg=[
         dict(type='InterpolateTracklets', min_num_frames=5, max_num_frames=20)
     ],

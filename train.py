@@ -48,7 +48,7 @@ from runtime.dist import (barrier, init_distributed_runtime, resolve_device,
 from runtime.hooks import (build_runtime_hooks,
                            validate_runtime_hook_requirements)
 from runtime.loops import EpochBasedTrainLoop, IterBasedTrainLoop, ValLoop
-from utils.builder import build_dataset, build_detector
+from utils.builder import build_dataset, build_model
 
 INFINITE_TRAIN_SAMPLERS = {
     'InfiniteSampler',
@@ -179,9 +179,9 @@ def resolve_checkpoint_options(args, cfg):
     return resume_from, load_from, resume_strict, load_strict
 
 
-def build_model(cfg, logger, resume_from, distributed: bool):
+def build_runtime_model(cfg, logger, resume_from, distributed: bool):
     logger.info('Building model...')
-    model = build_detector(cfg.model)
+    model = build_model(cfg.model)
     model = model.to(cfg.device)
 
     if resume_from is None:
@@ -428,7 +428,7 @@ def main():
         resolve_checkpoint_options(args, cfg))
 
     train_loop_cfg = resolve_train_loop_cfg(cfg)
-    model = build_model(cfg, logger, resume_from, distributed)
+    model = build_runtime_model(cfg, logger, resume_from, distributed)
     train_dataset, val_dataset, train_dataloader, val_dataloader = (
         build_data_loaders(cfg, train_loop_cfg['type'], logger))
 

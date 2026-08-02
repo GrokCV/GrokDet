@@ -5,8 +5,7 @@ from torch import Tensor
 
 from structures import TrackSampleList
 from utils import OptConfigType
-from utils.builder import build_detector, build_tracker
-from models.reid import build_reid
+from utils.builder import build_detector, build_reid, build_tracker
 from .base import BaseMOTModel
 
 

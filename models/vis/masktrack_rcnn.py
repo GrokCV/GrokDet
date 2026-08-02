@@ -7,8 +7,8 @@ from torch import Tensor
 from models.mot.base import BaseMOTModel
 from structures import TrackSampleList
 from utils import OptConfigType, OptMultiConfig
-from utils.builder import build_detector, build_tracker
-from models.tracking_heads import build_tracking_head
+from utils.builder import (build_detector, build_tracker,
+                           build_tracking_head)
 
 
 class MaskTrackRCNN(BaseMOTModel):

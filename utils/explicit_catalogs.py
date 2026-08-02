@@ -25,6 +25,8 @@ def _get_supported_modules() -> Dict[str, ModuleType]:
     import models.data_preprocessors as models_data_preprocessors
     import models.dense_heads as models_dense_heads
     import models.detectors as models_detectors
+    import models.mot as models_mot
+    import models.reid as models_reid
     import models.language_models as models_language_models
     import models.layers as models_layers
     import models.layers.transformer as models_layers_transformer
@@ -43,9 +45,14 @@ def _get_supported_modules() -> Dict[str, ModuleType]:
     import models.task_modules.samplers as models_task_modules_samplers
     import models.task_modules.tracking as models_task_modules_tracking
     import models.trackers as models_trackers
+    import models.tracking_heads as models_tracking_heads
+    import models.vis as models_vis
 
     return {
         'models.detectors': models_detectors,
+        'models.mot': models_mot,
+        'models.vis': models_vis,
+        'models.reid': models_reid,
         'models.backbones': models_backbones,
         'models.necks': models_necks,
         'models.losses': models_losses,
@@ -67,6 +74,7 @@ def _get_supported_modules() -> Dict[str, ModuleType]:
         'models.task_modules.samplers': models_task_modules_samplers,
         'models.task_modules.tracking': models_task_modules_tracking,
         'models.trackers': models_trackers,
+        'models.tracking_heads': models_tracking_heads,
         'datasets': datasets,
         'datasets.samplers': datasets_samplers,
         'datasets.transforms': datasets_transforms,
