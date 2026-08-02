@@ -22,6 +22,7 @@ from .refseg_metric import RefSegMetric
 from .reid_metric import ReIDMetrics
 from .semseg_metric import SemSegMetric
 from .voc_metric import VOCMetric
+from .selective_voc_metric import SelectiveVOCMetric
 from .youtube_vis_metric import YouTubeVISMetric
 
 __all__ = [
@@ -31,5 +32,5 @@ __all__ = [
     'MOTChallengeMetric', 'CocoVideoMetric', 'ReIDMetrics', 'YouTubeVISMetric',
     'COCOCaptionMetric', 'SemSegMetric', 'RefSegMetric', 'RefExpMetric',
     'gRefCOCOMetric', 'DODCocoMetric', 'DumpODVGResults', 'Flickr30kMetric',
-    'OVCocoMetric'
+    'OVCocoMetric', 'SelectiveVOCMetric'
 ]

@@ -43,3 +43,6 @@ __all__ = [
     'ResizeShortestEdge', 'GTBoxSubOne_GLIP', 'RandomFlip_GLIP',
     'RandomSamplingNegPos', 'LoadTextAnnotations'
 ]
+
+from .adascope_cluster_targets import GenerateC5TargetsFromClusterGT
+__all__.append("GenerateC5TargetsFromClusterGT")
