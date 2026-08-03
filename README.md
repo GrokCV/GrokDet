@@ -35,7 +35,7 @@ GrokDet will serve as the common home for research produced by GrokCV. New metho
 | Method | Task | Paper | Brief Introduction |
 | :--- | :--- | :---: | :--- |
 | [**Poseidon-300K**](https://github.com/GrokCV/Poseidon-300K) | Underwater Object Detection Dataset |  | A large-scale underwater perception benchmark comprising 84K+ images, 300K+ object instances across 19 categories, and 258K underwater-specific VQA pairs. It also introduces HistEqDet, a learnable feature-enhancement detector designed to improve feature discriminability under severe underwater degradation. |
-| [**AdaScope**](https://github.com/GrokCV/AdaScope) | Infrared Small Target Detection |  | An asynchronous coarse-to-fine detector for infrared small targets with arbitrary spatial distributions. AdaScope reformulates coarse localization as spatial presence classification and employs a reinforcement-learning refiner to adaptively allocate contextual regions for accurate detection. |
+| [**AdaScope**](https://github.com/GrokCV/AdaScope) | Infrared Small Target Detection |  | An asynchronous  infrared small targets detection(IRSTD) framework for  our proposed new task : arbitrary spatial distributions of  infrared small targets. AdaScope reformulates coarse localization as spatial presence classification and employs a reinforcement-learning scope refiner to adaptively allocate contextual regions for accurate detection. |
 
 
 ## ✨ Highlights
