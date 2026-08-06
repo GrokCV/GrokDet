@@ -267,16 +267,15 @@ class CheckpointHook(Hook):
         if self.out_dir is None:
             self.out_dir = runner.work_dir
 
-        # If self.file_client_args is None, self.file_client will not
-        # used in CheckpointHook. To avoid breaking backward compatibility,
-        # it will not be removed util the release of MMEngine1.0
-        self.file_client = FileClient.infer_client(self.file_client_args,
-                                                   self.out_dir)
-
         if self.file_client_args is None:
+            self.file_client = None
             self.file_backend = get_file_backend(
                 self.out_dir, backend_args=self.backend_args)
         else:
+            # Keep the legacy path available only for callers that explicitly
+            # provide file_client_args. New configurations use backend_args.
+            self.file_client = FileClient.infer_client(self.file_client_args,
+                                                       self.out_dir)
             self.file_backend = self.file_client
 
         # if `self.out_dir` is not equal to `runner.work_dir`, it means that
