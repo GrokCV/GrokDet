@@ -6,7 +6,7 @@
 
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.7+-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![CUDA](https://img.shields.io/badge/CUDA-11.8%2B-76B900?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
 [![Status](https://img.shields.io/badge/Status-Active%20Development-7B61FF)](https://github.com/GrokCV/GrokDet)
 [![GitHub stars](https://img.shields.io/github/stars/GrokCV/GrokDet?style=flat&color=F7B32B)](https://github.com/GrokCV/GrokDet/stargazers)
