@@ -11,3 +11,11 @@ __all__ = [
     'MultiBranchDataPreprocessor', 'BatchResize', 'BoxInstDataPreprocessor',
     'TrackDataPreprocessor', 'ReIDDataPreprocessor'
 ]
+
+# Register in MODELS for BaseModel/BaseDetector data_preprocessor build path
+from mmengine.registry import MODELS
+MODELS.register_module(module=DetDataPreprocessor)
+MODELS.register_module(module=MultiBranchDataPreprocessor)
+MODELS.register_module(module=BoxInstDataPreprocessor)
+MODELS.register_module(module=TrackDataPreprocessor)
+MODELS.register_module(module=ReIDDataPreprocessor)

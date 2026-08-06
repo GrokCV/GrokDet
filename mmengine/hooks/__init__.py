@@ -35,3 +35,4 @@ __all__ = [
     'SyncNormHook', 'YOLOXModeSwitchHook', 'DetVisualizationHook',
     'TrackVisualizationHook', 'GroundingVisualizationHook'
 ]
+from .adascope_hooks import SynWarmupSupGRPOStageHook

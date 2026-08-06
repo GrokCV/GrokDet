@@ -51,3 +51,6 @@ __all__ = [
     'ODVGDataset', 'MDETRStyleRefCocoDataset', 'DODDataset',
     'CustomSampleSizeSampler', 'Flickr30kDataset'
 ]
+
+from .sirst_voc import SIRSTVOCDetDataset
+__all__.append("SIRSTVOCDetDataset")
