@@ -181,6 +181,15 @@ class EMAHook(Hook):
             # The original model parameters are actually saved in ema
             # field swap the weights back to resume ema state.
             self._swap_ema_state_dict(checkpoint)
+            # GrokDet's lightweight runtime loads ``state_dict`` before it
+            # dispatches ``after_load_checkpoint``. Reload the swapped raw
+            # training weights into the source model so resume does not start
+            # from the deployment/EMA weights.
+            load_state_dict(
+                self.src_model,
+                copy.deepcopy(checkpoint['state_dict']),
+                strict=self.strict_load,
+                logger=runner.logger)
             self.ema_model.load_state_dict(
                 checkpoint['ema_state_dict'], strict=self.strict_load)
 

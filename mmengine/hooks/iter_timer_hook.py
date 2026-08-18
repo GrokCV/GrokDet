@@ -31,6 +31,9 @@ class IterTimerHook(Hook):
                 process.
         """
         self.start_iter = runner.iter
+        # IterBasedTrainLoop does not emit ``before_train_epoch`` before its
+        # first iteration, so initialize the timer at train start as well.
+        self.t = time.time()
 
     def _before_epoch(self, runner, mode: str = 'train') -> None:
         """Record timestamp before start an epoch.

@@ -34,22 +34,64 @@ UNSUPPORTED_HOOK_TYPES = {
 
 
 def register_mmengine_model_helpers() -> None:
+    # ``ExpMomentumEMA`` is a GrokDet/MMDetection compatibility helper used by
+    # the shipped YOLOX and RTMDet configs. Keep these registrations local to
+    # the hook compatibility layer instead of exposing the business model
+    # catalog through MMEngine's MODELS registry.
+    from models.layers import ExpMomentumEMA
+
     for cls in (StochasticWeightAverage, ExponentialMovingAverage,
-                MomentumAnnealingEMA):
+                MomentumAnnealingEMA, ExpMomentumEMA):
         if MODELS.get(cls.__name__) is None:
             MODELS.register_module(module=cls)
+
+
+def normalize_hook_priority(priority: Any) -> Any:
+    """Validate and normalize an MMEngine-style hook priority."""
+    if isinstance(priority, bool):
+        raise TypeError('Hook priority must be a string or integer, not bool.')
+    if isinstance(priority, str):
+        normalized = priority.upper()
+        if normalized not in HOOK_PRIORITY_MAP:
+            supported = ', '.join(HOOK_PRIORITY_MAP)
+            raise ValueError(
+                f'Unknown hook priority "{priority}". Supported priorities: '
+                f'{supported}.')
+        return normalized
+    if isinstance(priority, int):
+        return priority
+    raise TypeError(
+        f'Hook priority must be a string or integer, but got {type(priority)}.')
+
+
+def build_runtime_hook(hook_cfg: dict):
+    """Build one hook without forwarding runner metadata to its constructor.
+
+    MMEngine treats ``priority`` as registration metadata rather than a hook
+    constructor argument. The lightweight runtime owns hook registration, so
+    it must reproduce that separation explicitly.
+    """
+    cfg = hook_cfg.copy()
+    configured_priority = cfg.pop('priority', None)
+    hook = HOOKS.build(cfg)
+    if configured_priority is not None:
+        hook.priority = normalize_hook_priority(configured_priority)
+    else:
+        # Validate class-level priorities as well, so misspellings do not
+        # silently alter lifecycle ordering.
+        hook.priority = normalize_hook_priority(
+            getattr(hook, 'priority', 'NORMAL'))
+    return hook
 
 
 def sort_hooks_by_priority(hooks: List[Any]) -> List[Any]:
 
     def priority_value(hook: Any) -> int:
-        priority = getattr(hook, 'priority', 'NORMAL')
+        priority = normalize_hook_priority(
+            getattr(hook, 'priority', 'NORMAL'))
         if isinstance(priority, str):
-            return HOOK_PRIORITY_MAP.get(priority.upper(), HOOK_PRIORITY_MAP['NORMAL'])
-        try:
-            return int(priority)
-        except (TypeError, ValueError):
-            return HOOK_PRIORITY_MAP['NORMAL']
+            return HOOK_PRIORITY_MAP[priority]
+        return priority
 
     return sorted(hooks, key=priority_value)
 
@@ -116,7 +158,7 @@ def build_runtime_hooks(cfg, logger) -> HookManager:
                 f'default_hooks.{hook_name} uses unsupported {hook_type}: '
                 f'{UNSUPPORTED_HOOK_TYPES[hook_type]}')
 
-        hooks.append(HOOKS.build(hook_cfg))
+        hooks.append(build_runtime_hook(hook_cfg))
 
     for hook_cfg in custom_hooks_cfg:
         if not isinstance(hook_cfg, dict):
@@ -140,7 +182,7 @@ def build_runtime_hooks(cfg, logger) -> HookManager:
             raise NotImplementedError(
                 f'custom hook {hook_type} is unsupported: '
                 f'{UNSUPPORTED_HOOK_TYPES[hook_type]}')
-        hooks.append(HOOKS.build(hook_cfg))
+        hooks.append(build_runtime_hook(hook_cfg))
 
     return HookManager(hooks)
 
