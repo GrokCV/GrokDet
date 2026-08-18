@@ -3,12 +3,10 @@ from typing import Optional
 
 import torch.nn as nn
 from mmengine.model import is_model_wrapper
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class MeanTeacherHook(Hook):
     """Mean Teacher Hook.
 

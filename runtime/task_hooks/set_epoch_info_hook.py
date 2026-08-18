@@ -1,11 +1,9 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from mmengine.model.wrappers import is_model_wrapper
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class SetEpochInfoHook(Hook):
     """Set runner's epoch information to the model."""
 

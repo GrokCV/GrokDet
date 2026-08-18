@@ -1,11 +1,9 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from mmcv.transforms import Compose
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class PipelineSwitchHook(Hook):
     """Switch data pipeline at switch_epoch.
 

@@ -2,12 +2,10 @@
 from typing import Optional
 
 import torch
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class CheckInvalidLossHook(Hook):
     """Check invalid loss hook.
 

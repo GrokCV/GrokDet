@@ -47,6 +47,8 @@ def _get_supported_modules() -> Dict[str, ModuleType]:
     import models.trackers as models_trackers
     import models.tracking_heads as models_tracking_heads
     import models.vis as models_vis
+    import runtime.task_hooks as runtime_task_hooks
+    import visualization as grokdet_visualization
 
     return {
         'models.detectors': models_detectors,
@@ -86,6 +88,8 @@ def _get_supported_modules() -> Dict[str, ModuleType]:
         'mmengine.optim': mmengine_optim,
         'mmengine.dataset': mmengine_dataset,
         'mmengine.optim.optimizer': mmengine_optim_optimizer,
+        'runtime.task_hooks': runtime_task_hooks,
+        'visualization': grokdet_visualization,
     }
 
 

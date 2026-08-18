@@ -1,12 +1,10 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Optional, Sequence
 
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class MemoryProfilerHook(Hook):
     """Memory profiler hook recording memory information including virtual
     memory, swap memory, and the memory of the current process.

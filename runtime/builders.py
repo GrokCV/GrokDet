@@ -5,7 +5,7 @@ from typing import Any, Dict
 
 from mmengine.evaluator import BaseMetric, Evaluator
 from mmengine.optim import build_optim_wrapper
-from mmengine.registry import VISUALIZERS
+from mmengine.visualization import Visualizer
 
 from utils.builder import (build_batch_sampler, build_dataloader,
                            build_evaluator, build_sampler)
@@ -63,7 +63,12 @@ def build_visualizer(cfg, work_dir, dataset_meta):
     visualizer_name = visualizer_cfg.pop('name', 'visualizer')
     visualizer_cfg.setdefault('save_dir', work_dir)
 
-    visualizer_cls = VISUALIZERS.get(visualizer_type)
+    visualizer_type_name = (visualizer_type.split('.')[-1]
+                            if isinstance(visualizer_type, str) else None)
+    visualizer_cls = get_explicit_catalog('visualization').get(
+        visualizer_type_name)
+    if visualizer_type_name == 'Visualizer':
+        visualizer_cls = Visualizer
     if visualizer_cls is None:
         raise KeyError(f'Unknown visualizer type: {visualizer_type}')
 

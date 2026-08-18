@@ -2,10 +2,9 @@
 from collections import OrderedDict
 
 from mmengine.dist import all_reduce_dict, get_dist_info
-from mmengine.registry import HOOKS
 from torch import nn
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
 def get_norm_states(module: nn.Module) -> OrderedDict:
@@ -18,7 +17,6 @@ def get_norm_states(module: nn.Module) -> OrderedDict:
     return async_norm_states
 
 
-@HOOKS.register_module()
 class SyncNormHook(Hook):
     """Synchronize Norm states before validation, currently used in YOLOX."""
 

@@ -10,16 +10,14 @@ import seaborn as sns
 import torch
 from mmengine.dist import master_only
 from mmengine.structures import InstanceData, PixelData
-from .visualizer import Visualizer
+from mmengine.visualization.visualizer import Visualizer
 
 from evaluation.functional import INSTANCE_OFFSET
-from ..registry import VISUALIZERS
 from structures import DetDataSample
 from structures.mask import BitmapMasks, PolygonMasks, bitmap_to_polygon
 from .palette import _get_adaptive_scales, get_palette, jitter_color
 
 
-@VISUALIZERS.register_module()
 class DetLocalVisualizer(Visualizer):
     """MMDetection Local Visualizer.
 
@@ -516,7 +514,6 @@ def random_color(seed):
     return color
 
 
-@VISUALIZERS.register_module()
 class TrackLocalVisualizer(Visualizer):
     """Tracking Local Visualizer for the MOT, VIS tasks.
 

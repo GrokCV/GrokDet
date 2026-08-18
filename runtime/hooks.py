@@ -7,6 +7,8 @@ from mmengine.model import (ExponentialMovingAverage, MomentumAnnealingEMA,
                             StochasticWeightAverage)
 from mmengine.registry import HOOKS, MODELS
 
+from utils.explicit_catalogs import get_explicit_catalog
+
 from .common import to_plain_dict
 
 HOOK_PRIORITY_MAP = {
@@ -73,7 +75,16 @@ def build_runtime_hook(hook_cfg: dict):
     """
     cfg = hook_cfg.copy()
     configured_priority = cfg.pop('priority', None)
-    hook = HOOKS.build(cfg)
+    hook_type = cfg.get('type')
+    hook_type_name = (hook_type.split('.')[-1]
+                      if isinstance(hook_type, str) else None)
+    task_hook_cls = get_explicit_catalog('runtime.task_hooks').get(
+        hook_type_name)
+    if task_hook_cls is not None:
+        cfg.pop('type')
+        hook = task_hook_cls(**cfg)
+    else:
+        hook = HOOKS.build(cfg)
     if configured_priority is not None:
         hook.priority = normalize_hook_priority(configured_priority)
     else:

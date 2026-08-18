@@ -6,18 +6,16 @@ from typing import Optional, Sequence
 import mmcv
 import numpy as np
 from mmengine.fileio import get
-from mmengine.registry import HOOKS
 from mmengine.utils import mkdir_or_exist
-from mmengine.visualization import Visualizer
+from mmengine.visualization.visualizer import Visualizer
 
 from datasets.samplers.track_img_sampler import TrackImgSampler
 from structures import DetDataSample, TrackDataSample
 from structures.bbox import BaseBoxes
-from mmengine.visualization.palette import _get_adaptive_scales
-from .hook import Hook
+from visualization.palette import _get_adaptive_scales
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class DetVisualizationHook(Hook):
     """Detection Visualization Hook. Used to visualize validation and testing
     process prediction results.
@@ -150,7 +148,6 @@ class DetVisualizationHook(Hook):
                 step=self._test_index)
 
 
-@HOOKS.register_module()
 class TrackVisualizationHook(Hook):
     """Tracking Visualization Hook. Used to visualize validation and testing
     process prediction results.
@@ -341,7 +338,6 @@ def draw_all_character(visualizer, characters, w):
     return drawn_text
 
 
-@HOOKS.register_module()
 class GroundingVisualizationHook(DetVisualizationHook):
 
     def after_test_iter(self, runner, batch_idx: int, data_batch: dict,

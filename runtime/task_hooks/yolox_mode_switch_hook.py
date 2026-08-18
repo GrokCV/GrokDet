@@ -2,12 +2,10 @@
 from typing import Sequence
 
 from mmengine.model import is_model_wrapper
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class YOLOXModeSwitchHook(Hook):
     """Switch the mode of YOLOX during training.
 

@@ -1,11 +1,9 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from mmcv.cnn import VGG
-from mmengine.registry import HOOKS
 
-from .hook import Hook
+from mmengine.hooks.hook import Hook
 
 
-@HOOKS.register_module()
 class NumClassCheckHook(Hook):
     """Check whether the `num_classes` in head matches the length of `classes`
     in `dataset.metainfo`."""
