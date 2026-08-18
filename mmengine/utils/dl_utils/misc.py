@@ -1,5 +1,5 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-import pkgutil
+from importlib.util import find_spec
 from typing import Optional, Tuple, Union
 
 import numpy as np
@@ -96,15 +96,9 @@ def has_batch_norm(model: nn.Module) -> bool:
     return False
 
 
-def mmcv_full_available() -> bool:
-    """Check whether mmcv-full is installed.
-
-    Returns:
-        bool: True if mmcv-full is installed else False.
-    """
+def mmcv_ops_available() -> bool:
+    """Return whether the compiled MMCV operators are available."""
     try:
-        import mmcv  # noqa: F401
-    except ImportError:
+        return find_spec('mmcv._ext') is not None
+    except (ImportError, ModuleNotFoundError):
         return False
-    ext_loader = pkgutil.find_loader('mmcv._ext')
-    return ext_loader is not None

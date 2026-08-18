@@ -9,7 +9,7 @@ from torch.nn import GroupNorm, LayerNorm
 
 from mmengine.logging import print_log
 from mmengine.utils import is_list_of
-from mmengine.utils.dl_utils import mmcv_full_available
+from mmengine.utils.dl_utils import mmcv_ops_available
 from mmengine.utils.dl_utils.parrots_wrapper import _BatchNorm, _InstanceNorm
 from .base import BaseOptimWrapper
 from .optimizer_wrapper import OptimWrapper
@@ -274,7 +274,7 @@ class DefaultOptimWrapperConstructor:
                     f'paramwise_options -- {full_name}:{key}={value}',
                     logger='current')
 
-        if mmcv_full_available():
+        if mmcv_ops_available():
             from mmcv.ops import DeformConv2d, ModulatedDeformConv2d
             is_dcn_module = isinstance(module,
                                        (DeformConv2d, ModulatedDeformConv2d))

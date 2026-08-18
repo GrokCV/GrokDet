@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from mmengine.logging import print_log
-from mmengine.utils.dl_utils import mmcv_full_available
+from mmengine.utils.dl_utils import mmcv_ops_available
 
 
 def stack_batch(tensor_list: List[torch.Tensor],
@@ -170,7 +170,7 @@ def revert_sync_batchnorm(module: nn.Module) -> nn.Module:
     module_output = module
     module_checklist = [torch.nn.modules.batchnorm.SyncBatchNorm]
 
-    if mmcv_full_available():
+    if mmcv_ops_available():
         from mmcv.ops import SyncBatchNorm
         module_checklist.append(SyncBatchNorm)
 
