@@ -8,8 +8,7 @@ from pathlib import Path
 from shutil import SameFileError
 from typing import Generator, Iterator, Optional, Tuple, Union
 
-import mmengine
-from mmengine.utils import has_method
+from mmengine.utils import has_method, mkdir_or_exist
 from .base import BaseStorageBackend
 
 
@@ -554,7 +553,7 @@ class PetrelBackend(BaseStorageBackend):
         """
         for path in self.list_dir_or_file(src, list_dir=False, recursive=True):
             dst_path = osp.join(dst, path)
-            mmengine.mkdir_or_exist(osp.dirname(dst_path))
+            mkdir_or_exist(osp.dirname(dst_path))
             with open(dst_path, 'wb') as f:
                 f.write(self.get(self.join_path(src, path)))
 
@@ -605,8 +604,9 @@ class PetrelBackend(BaseStorageBackend):
             >>> dir_path = 'petrel://path/of/dir'
             >>> backend.rmtree(dir_path)
         """
-        for path in self.list_dir_or_file(
-                dir_path, list_dir=False, recursive=True):
+        for path in self.list_dir_or_file(dir_path,
+                                          list_dir=False,
+                                          recursive=True):
             filepath = self.join_path(dir_path, path)
             self.remove(filepath)
 

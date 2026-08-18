@@ -5,7 +5,7 @@ from typing import Optional, Sequence, Tuple, Union
 import cv2
 import numpy as np
 
-from mmengine.hooks import Hook
+from .hook import Hook
 from mmengine.registry import HOOKS
 from mmengine.utils.dl_utils import tensor2imgs
 

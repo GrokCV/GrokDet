@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Generator, Iterator, Optional, Tuple, Union
 
-import mmengine
+from mmengine.utils import mkdir_or_exist
 from .base import BaseStorageBackend
 
 
@@ -73,7 +73,7 @@ class LocalBackend(BaseStorageBackend):
             >>> filepath = '/path/of/file'
             >>> backend.put(b'hello world', filepath)
         """
-        mmengine.mkdir_or_exist(osp.dirname(filepath))
+        mkdir_or_exist(osp.dirname(filepath))
         with open(filepath, 'wb') as f:
             f.write(obj)
 
@@ -98,7 +98,7 @@ class LocalBackend(BaseStorageBackend):
             >>> filepath = '/path/of/file'
             >>> backend.put_text('hello world', filepath)
         """
-        mmengine.mkdir_or_exist(osp.dirname(filepath))
+        mkdir_or_exist(osp.dirname(filepath))
         with open(filepath, 'w', encoding=encoding) as f:
             f.write(obj)
 

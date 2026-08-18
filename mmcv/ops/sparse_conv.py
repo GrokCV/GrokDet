@@ -19,8 +19,10 @@ from mmengine.registry import MODELS
 from torch.nn import init
 from torch.nn.parameter import Parameter
 
-from . import sparse_functional as Fsp
-from . import sparse_ops as ops
+from .sparse_functional import (indice_conv, indice_inverse_conv,
+                                indice_subm_conv)
+from .sparse_ops import (fused_indice_conv, get_conv_output_size,
+                         get_deconv_output_size, get_indice_pairs)
 from .sparse_modules import SparseModule
 from .sparse_structure import SparseConvTensor
 
@@ -120,11 +122,11 @@ class SparseConvolution(SparseModule):
         batch_size = input.batch_size
         if not self.subm:
             if self.transposed:
-                out_spatial_shape = ops.get_deconv_output_size(
+                out_spatial_shape = get_deconv_output_size(
                     spatial_shape, self.kernel_size, self.stride, self.padding,
                     self.dilation, self.output_padding)
             else:
-                out_spatial_shape = ops.get_conv_output_size(
+                out_spatial_shape = get_conv_output_size(
                     spatial_shape, self.kernel_size, self.stride, self.padding,
                     self.dilation)
 
@@ -154,7 +156,7 @@ class SparseConvolution(SparseModule):
             if self.indice_key is not None and data is not None:
                 outids, _, indice_pairs, indice_pair_num, _ = data
             else:
-                outids, indice_pairs, indice_pair_num = ops.get_indice_pairs(
+                outids, indice_pairs, indice_pair_num = get_indice_pairs(
                     indices,
                     batch_size,
                     spatial_shape,
@@ -172,28 +174,27 @@ class SparseConvolution(SparseModule):
                                                       spatial_shape)
         if self.fused_bn:
             assert self.bias is not None
-            out_features = ops.fused_indice_conv(features, self.weight,
-                                                 self.bias,
-                                                 indice_pairs.to(device),
-                                                 indice_pair_num,
-                                                 outids.shape[0], self.inverse,
-                                                 self.subm)
+            out_features = fused_indice_conv(features, self.weight, self.bias,
+                                             indice_pairs.to(device),
+                                             indice_pair_num, outids.shape[0],
+                                             self.inverse, self.subm)
         else:
             if self.subm:
-                out_features = Fsp.indice_subm_conv(features, self.weight,
-                                                    indice_pairs.to(device),
-                                                    indice_pair_num,
-                                                    outids.shape[0])
+                out_features = indice_subm_conv(features, self.weight,
+                                                indice_pairs.to(device),
+                                                indice_pair_num,
+                                                outids.shape[0])
             else:
                 if self.inverse:
-                    out_features = Fsp.indice_inverse_conv(
-                        features, self.weight, indice_pairs.to(device),
-                        indice_pair_num, outids.shape[0])
+                    out_features = indice_inverse_conv(features, self.weight,
+                                                       indice_pairs.to(device),
+                                                       indice_pair_num,
+                                                       outids.shape[0])
                 else:
-                    out_features = Fsp.indice_conv(features, self.weight,
-                                                   indice_pairs.to(device),
-                                                   indice_pair_num,
-                                                   outids.shape[0])
+                    out_features = indice_conv(features, self.weight,
+                                               indice_pairs.to(device),
+                                               indice_pair_num,
+                                               outids.shape[0])
 
             if self.bias is not None:
                 out_features += self.bias
@@ -217,17 +218,16 @@ class SparseConv2d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            2,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            indice_key=indice_key)
+        super().__init__(2,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -243,17 +243,16 @@ class SparseConv3d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            3,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            indice_key=indice_key)
+        super().__init__(3,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -269,17 +268,16 @@ class SparseConv4d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            4,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            indice_key=indice_key)
+        super().__init__(4,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -295,18 +293,17 @@ class SparseConvTranspose2d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            2,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            transposed=True,
-            indice_key=indice_key)
+        super().__init__(2,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         transposed=True,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -322,18 +319,17 @@ class SparseConvTranspose3d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            3,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            transposed=True,
-            indice_key=indice_key)
+        super().__init__(3,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         transposed=True,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -345,14 +341,13 @@ class SparseInverseConv2d(SparseConvolution):
                  kernel_size,
                  indice_key=None,
                  bias=True):
-        super().__init__(
-            2,
-            in_channels,
-            out_channels,
-            kernel_size,
-            bias=bias,
-            inverse=True,
-            indice_key=indice_key)
+        super().__init__(2,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         bias=bias,
+                         inverse=True,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -364,14 +359,13 @@ class SparseInverseConv3d(SparseConvolution):
                  kernel_size,
                  indice_key=None,
                  bias=True):
-        super().__init__(
-            3,
-            in_channels,
-            out_channels,
-            kernel_size,
-            bias=bias,
-            inverse=True,
-            indice_key=indice_key)
+        super().__init__(3,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         bias=bias,
+                         inverse=True,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -387,18 +381,17 @@ class SubMConv2d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            2,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            True,
-            indice_key=indice_key)
+        super().__init__(2,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         True,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -414,18 +407,17 @@ class SubMConv3d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            3,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            True,
-            indice_key=indice_key)
+        super().__init__(3,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         True,
+                         indice_key=indice_key)
 
 
 @MODELS.register_module()
@@ -441,15 +433,14 @@ class SubMConv4d(SparseConvolution):
                  groups=1,
                  bias=True,
                  indice_key=None):
-        super().__init__(
-            4,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
-            groups,
-            bias,
-            True,
-            indice_key=indice_key)
+        super().__init__(4,
+                         in_channels,
+                         out_channels,
+                         kernel_size,
+                         stride,
+                         padding,
+                         dilation,
+                         groups,
+                         bias,
+                         True,
+                         indice_key=indice_key)

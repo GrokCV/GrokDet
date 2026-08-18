@@ -1,5 +1,5 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from mmengine.hooks import Hook
+from .hook import Hook
 from mmengine.registry import HOOKS, MODELS
 
 

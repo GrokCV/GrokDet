@@ -28,6 +28,7 @@ flowchart TD
         LOOP["Train / Val Loops"]
         HOOK["HookManager"]
         RB["runtime.builders"]
+        TASKHOOK["runtime.task_hooks"]
     end
 
     subgraph Build["显式构建层"]
@@ -48,6 +49,7 @@ flowchart TD
         DS["datasets / transforms / samplers"]
         EV["evaluators / metrics"]
         ST["structures"]
+        VIZ["visualization"]
     end
 
     subgraph Vendor["Vendored 基础设施"]
@@ -64,6 +66,8 @@ flowchart TD
     DOMAIN --> COMP & DS & EV
     RB --> DS & EV
     DET & MOT & VIS & REID --> ST
+    HOOK --> TASKHOOK
+    TASKHOOK --> DS & ST & VIZ
     CTX & LOOP & HOOK & RB --> MME
     COMP --> MMCV & MME
     DS & EV & ST --> MME
@@ -76,21 +80,89 @@ GrokDet 由五个主要层次组成。
 | 层次 | 主要位置 | 职责 |
 |---|---|---|
 | 入口层 | `train.py`、`test.py` | 读取配置、准备环境、组装运行对象并启动流程 |
-| 运行编排层 | `runtime/` | context、loop、hook 生命周期、dataloader、scheduler、evaluator 和分布式适配 |
+| 运行编排层 | `runtime/`、`runtime/task_hooks/` | context、loop、项目 hook 生命周期、dataloader、scheduler、evaluator 和分布式适配 |
 | 显式构建层 | `utils/builder.py`、`utils/explicit_catalogs.py` | 把配置字典解析成受支持的 Python 对象 |
-| 业务资产层 | `models/`、`datasets/`、`evaluation/`、`structures/` | 算法、数据处理、评估与数据结构 |
+| 业务资产层 | `models/`、`datasets/`、`evaluation/`、`structures/`、`visualization/` | 算法、数据处理、评估、数据结构与任务可视化 |
 | 基础设施层 | `mmcv/`、`mmengine/` | vendored 通用能力与 OpenMMLab 接口兼容 |
 
-各层遵循以下依赖方向：
+入口层承担 composition root 的角色。GrokDet 任务 Hook 与检测可视化已经从 `mmengine` 迁出：项目 Hook 由 `runtime.task_hooks` 的 `__all__` explicit catalog 构建，检测与跟踪 Visualizer 由 `visualization` explicit catalog 构建；只有 MMEngine 通用 Hook 继续使用轻量 `HOOKS` Registry。
 
-```text
-train.py / test.py
-  -> runtime + utils.builder
-  -> models / datasets / evaluation / structures
-  -> vendored mmcv / mmengine
+### 2.1 当前顶层包依赖与拓扑
+
+本节区分两种图，避免把“包级互相依赖”误判为真正的 Python 循环导入：
+
+- **模块级导入图**：节点是具体 `.py` 模块，边是模块顶层 `import`。当前整张图没有强连通分量，可以拓扑排序。
+- **顶层包聚合图**：把同一顶层包的所有模块压成一个节点。该粗粒度图仍可见 `mmengine -> utils` 与 `utils -> mmengine`，但两条边来自不同的、可以按先后顺序排列的模块链，因此没有形成模块级循环。
+
+当前顶层静态依赖如下，箭头方向为“消费者 -> 依赖”：
+
+| 消费者 | 顶层依赖 |
+|---|---|
+| `mmcv` | `mmengine`、`utils` |
+| `mmengine` | `utils` |
+| `utils` | `mmengine` |
+| `structures` | `mmengine` |
+| `datasets` | `mmcv`、`mmengine`、`structures`、`utils` |
+| `models` | `mmcv`、`mmengine`、`structures`、`utils` |
+| `evaluation` | `datasets`、`mmcv`、`mmengine`、`structures`、`utils` |
+| `visualization` | `evaluation`、`mmcv`、`mmengine`、`structures` |
+| `runtime` | `datasets`、`mmcv`、`mmengine`、`structures`、`utils`、`visualization` |
+| `train.py` | `mmengine`、`runtime`、`utils` |
+| `test.py` | `datasets`、`mmengine`、`runtime`、`train.py`、`utils` |
+
+```mermaid
+flowchart LR
+    MME["mmengine"]
+    UTIL["utils"]
+    MMCV["mmcv"]
+    STRUCT["structures"]
+    DATA["datasets"]
+    MODEL["models"]
+    EVAL["evaluation"]
+    VISUAL["visualization"]
+    RUNTIME["runtime"]
+    ENTRY["train.py / test.py"]
+
+    MME -. "包聚合关系" .-> UTIL
+    UTIL -. "包聚合关系" .-> MME
+    MMCV --> MME & UTIL
+    STRUCT --> MME
+    DATA & MODEL --> MMCV & MME & STRUCT & UTIL
+    EVAL --> DATA
+    VISUAL --> EVAL
+    RUNTIME --> DATA & VISUAL
+    ENTRY --> RUNTIME
 ```
 
-入口层承担 composition root 的角色：它知道如何把配置、模型、数据、优化器、hook 和 loop 组合成一次运行。具体算法不反向依赖入口或 runtime；模型只依赖领域 builder、结构类型以及 vendored 基础类。
+因此，不能把每个顶层包都当成不可拆分的单层来给出严格包级拓扑序；`mmengine` 与 `utils` 的部分模块会交错排列。但在真实的模块粒度上，739 个源码模块可以形成完整拓扑序。`mmcv -> mmengine` 仍是 OpenMMLab 2.x 的正常基础设施方向；静态顶层图中的 `mmengine -> mmcv` 边为零。MMEngine 对 MMCV SyncBN/DCN 的函数内可选兼容检查不属于模块初始化依赖。
+
+### 2.2 当前循环依赖审计
+
+本次审计覆盖九个源码包 `mmcv`、`mmengine`、`models`、`datasets`、`evaluation`、`structures`、`runtime`、`utils`、`visualization`，以及 `train.py`、`test.py`，共计 **739 个 Python 模块、2854 条初始化期导入边**。
+
+当前结果为：
+
+```text
+cyclic strongly connected components: 0
+modules participating in import cycles: 0
+```
+
+此前的四组 vendored facade 循环均已消除：
+
+| 原循环范围 | 修复方式 | 当前结果 |
+|---|---|---|
+| MMEngine Config/FileIO | backend 直接从 `mmengine.utils` 导入 `mkdir_or_exist`，不再反向导入根 `mmengine` facade | 无循环 |
+| `mmengine.optim` | scheduler 从 optimizer 叶子包导入 `BaseOptimWrapper`，不再反向导入 `mmengine.optim` facade | 无循环 |
+| `mmengine.hooks` | Hook 实现从 `.hook` 直接导入基类，不再反向导入 `mmengine.hooks` facade | 无循环 |
+| `mmcv.ops` sparse | `sparse_conv`、`sparse_functional` 直接导入叶子模块符号，不再通过包 facade 取得 `sparse_ops` | 无循环 |
+
+审计计入模块初始化期间会执行的直接导入，以及模块级 `try`、条件分支和类体中的导入；函数体内的延迟导入、`TYPE_CHECKING` 类型依赖和配置字符串不参与模块初始化，因此不计入 SCC。除静态扫描外，当前代码还通过了 `mmcv`/`mmengine` 全包编译、MMEngine hooks/optimizer facade 导入和 MMCV sparse facade 导入验证。
+
+据此可以确认：**当前受审计的项目源码不存在静态模块级循环导入，整个模块依赖图可拓扑排序。** 顶层包聚合图中的 `mmengine <-> utils` 只是架构分层仍可继续收紧的双向包边界，不是当前 Python 导入循环。
+
+### 2.3 Python 3.12 与 editable install
+
+vendored MMEngine 的包路径发现已同步上游 `get_installed_path` 修复：使用标准库 `importlib.metadata` 和 `importlib.util.find_spec()`，不再依赖已弃用的 `pkg_resources`。这使配置继承中的包路径解析能够正确支持 Python 3.12、普通安装、editable install 和 `PYTHONPATH` 源码路径。
 
 ## 3. 配置与显式构建体系
 
@@ -435,7 +507,7 @@ flowchart LR
 - 保存 hook 列表；
 - 按生命周期方法名逐个调用。
 
-hook 对象本身仍由 vendored `HOOKS.build()` 构建。运行层会校验必需 hook、checkpoint 语义以及 loop 兼容性，并明确拒绝未接线的 hook 类型。
+Hook 构建采用显式优先的双轨机制：`runtime.task_hooks` 中的项目 Hook 通过 `__all__` explicit catalog 直接取得类并构造；未命中时才回退到 vendored `HOOKS.build()` 构建 MMEngine 通用 Hook。运行层还会校验 priority、必需 Hook、checkpoint 语义以及 loop 兼容性，并明确拒绝未接线的 Hook 类型。
 
 Checkpoint 保存由 `RuntimeContext.save_checkpoint()` 实现，包含模型、optim wrapper、optimizer、scheduler、epoch/iter、message hub 与 metadata。加载权重和恢复完整训练状态由入口编排。
 
@@ -443,11 +515,11 @@ Checkpoint 保存由 `RuntimeContext.save_checkpoint()` 实现，包含模型、
 
 - Optimizer/optim wrapper 通过 vendored `build_optim_wrapper()` 构建；
 - Param scheduler 类从 `mmengine.optim` explicit catalog 解析；
-- Visualizer 通过 vendored `VISUALIZERS.get()` 获取实例；
+- Det/Track Visualizer 从项目 `visualization` explicit catalog 解析，通用 `Visualizer` 基类与 vis backends 继续复用 MMEngine；
 - 分布式由 `runtime/dist.py` 初始化，并使用 `MMDistributedDataParallel` 包装模型；
 - 具体 CUDA device 在分布式模式下由 `LOCAL_RANK` 决定。
 
-因此 runtime 是“显式编排”，但没有重新实现 PyTorch 分布式、MMEngine optimizer 或 hook 本体。
+因此 runtime 是“显式编排”：项目 Hook 和任务 Visualizer 已显式化，但没有重新实现 PyTorch 分布式、MMEngine optimizer、通用 Hook 基类或可视化 backend。
 
 ## 7. Registry 与 vendoring 的真实边界
 
@@ -460,8 +532,10 @@ GrokDet 的显式构建作用于业务对象图；基础设施层保留必要的
 | dataset、transform、sampler | explicit catalog + 项目 builder |
 | evaluator、metric | explicit catalog + 项目 builder |
 | param scheduler | `mmengine.optim` explicit catalog |
-| hook | MMEngine `HOOKS.build()` |
-| visualizer | MMEngine `VISUALIZERS.get()` |
+| GrokDet 任务 Hook | `runtime.task_hooks` 的 `__all__` explicit catalog |
+| MMEngine 通用 Hook | MMEngine `HOOKS.build()` |
+| Det/Track visualizer | `visualization` 的 `__all__` explicit catalog |
+| 通用 Visualizer 与 vis backend | MMEngine 基类与 backend Registry |
 | optimizer/optim wrapper | MMEngine `build_optim_wrapper()` |
 | MMCV 基础 bricks | MMCV 自身实现与内部机制 |
 
@@ -470,5 +544,6 @@ GrokDet 的显式构建作用于业务对象图；基础设施层保留必要的
 这种边界的架构意义是：
 
 - 业务模型支持范围由静态 catalog 决定；
-- hook、可视化、优化器等通用机制继续复用成熟基础设施；
+- 项目 Hook 与任务可视化的支持范围由静态 catalog 决定；
+- MMEngine 通用 Hook、Visualizer 基类、vis backend 与 optimizer 继续复用成熟基础设施；
 - vendored 代码可以保留上游内部抽象，而不会重新控制 GrokDet 的模型对象图。
