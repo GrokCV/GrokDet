@@ -13,13 +13,13 @@ from torch import Tensor
 
 try:
     from transformers import BertConfig, BertPreTrainedModel
-    from transformers.modeling_utils import apply_chunking_to_forward
     from transformers.models.bert.modeling_bert import \
         BertAttention as HFBertAttention
     from transformers.models.bert.modeling_bert import \
         BertIntermediate as HFBertIntermediate
     from transformers.models.bert.modeling_bert import \
         BertOutput as HFBertOutput
+    from transformers.pytorch_utils import apply_chunking_to_forward
 except ImportError:
     BertConfig = None
     BertPreTrainedModel = object
@@ -499,17 +499,27 @@ class BertEncoderLayer(BertPreTrainedModel):
         hidden_states = language_dict_features['hidden']
         attention_mask = language_dict_features['masks']
 
-        device = hidden_states.device
-        input_shape = hidden_states.size()[:-1]
-        extended_attention_mask = self.get_extended_attention_mask(
-            attention_mask, input_shape, device)
+        # Build the additive encoder mask directly; the legacy Transformers
+        # helper is deprecated and scheduled for removal.
+        attention_mask = attention_mask.to(device=hidden_states.device)
+        if attention_mask.dim() == 3:
+            extended_attention_mask = attention_mask[:, None, :, :]
+        elif attention_mask.dim() == 2:
+            extended_attention_mask = attention_mask[:, None, None, :]
+        else:
+            raise ValueError(
+                'BERT attention mask must be 2D or 3D, but got shape '
+                f'{tuple(attention_mask.shape)}')
+        extended_attention_mask = extended_attention_mask.to(
+            dtype=hidden_states.dtype)
+        extended_attention_mask = (
+            1.0 - extended_attention_mask) * torch.finfo(
+                hidden_states.dtype).min
 
         self_attention_outputs = self.attention(
             hidden_states,
-            extended_attention_mask,
-            None,
-            output_attentions=False,
-            past_key_value=None)
+            attention_mask=extended_attention_mask,
+            output_attentions=False)
         attention_output = self_attention_outputs[0]
         outputs = self_attention_outputs[1:]
         layer_output = apply_chunking_to_forward(self.feed_forward_chunk,
@@ -607,8 +617,14 @@ class BertSelfAttention(nn.Module):
         encoder_attention_mask: Optional[Tensor] = None,
         past_key_value: Optional[Tuple[Tensor, Tensor]] = None,
         output_attentions: bool = False,
+        past_key_values=None,
+        **kwargs,
     ) -> Tuple[Tensor, ...]:
         """Perform a forward pass through the BERT self-attention layer."""
+
+        # GLIP is encoder-only and does not consume a cache.
+        if past_key_value is None and isinstance(past_key_values, tuple):
+            past_key_value = past_key_values
 
         mixed_query_layer = self.query(hidden_states)
 
@@ -710,8 +726,9 @@ class BertSelfAttention(nn.Module):
             self.all_head_size, )
         context_layer = context_layer.view(*new_context_layer_shape)
 
+        # Transformers 5's BertAttention always unpacks two return values.
         outputs = (context_layer,
-                   attention_probs) if output_attentions else (context_layer, )
+                   attention_probs if output_attentions else None)
 
         if self.is_decoder:
             outputs = outputs + (past_key_value, )

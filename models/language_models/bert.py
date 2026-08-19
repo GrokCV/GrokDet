@@ -137,7 +137,7 @@ class BertModel(BaseModel):
     def forward(self, captions: Sequence[str], **kwargs) -> dict:
         """Forward function."""
         device = next(self.language_backbone.parameters()).device
-        tokenized = self.tokenizer.batch_encode_plus(
+        tokenized = self.tokenizer(
             captions,
             max_length=self.max_tokens,
             padding='max_length' if self.pad_to_max else 'longest',
@@ -204,9 +204,12 @@ class BertEncoder(nn.Module):
     def forward(self, x) -> dict:
         mask = x['attention_mask']
 
+        # Transformers 5 expects a precomputed mask as [B, 1, L, L].
+        model_attention_mask = mask.unsqueeze(1) if mask.dim() == 3 else mask
+
         outputs = self.model(
             input_ids=x['input_ids'],
-            attention_mask=mask,
+            attention_mask=model_attention_mask,
             position_ids=x['position_ids'],
             token_type_ids=x['token_type_ids'],
             output_hidden_states=True,
