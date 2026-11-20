@@ -1,39 +1,93 @@
 import jittor as jt
 from jittor import nn
-from ..options import require_options
 
 
 class FPN(nn.Module):
+    """Feature Pyramid Network supporting both single-stage and two-stage configs."""
 
-    def __init__(self, in_channels, out_channels, **kwargs):
-        require_options(
-            kwargs,
-            dict(type='FPN',
-                 start_level=1,
-                 add_extra_convs='on_output',
-                 num_outs=5,
-                 relu_before_extra_convs=True))
-        self.laterals = nn.ModuleList(
-            [nn.Conv(c, out_channels, 1) for c in in_channels[1:]])
-        self.outputs = nn.ModuleList([
-            nn.Conv(out_channels,
-                    out_channels,
-                    3,
-                    stride=1 if i < 3 else 2,
-                    padding=1) for i in range(5)
-        ])
+    def __init__(self,
+                 in_channels,
+                 out_channels: int,
+                 num_outs: int,
+                 start_level: int = 0,
+                 end_level: int = -1,
+                 add_extra_convs=False,
+                 relu_before_extra_convs: bool = False,
+                 **kwargs) -> None:
+        super().__init__()
+        self.in_channels = list(in_channels)
+        self.out_channels = int(out_channels)
+        self.num_ins = len(self.in_channels)
+        self.num_outs = int(num_outs)
+        self.start_level = int(start_level)
+        if end_level == -1 or end_level == self.num_ins - 1:
+            self.backbone_end_level = self.num_ins
+        else:
+            self.backbone_end_level = int(end_level) + 1
+        if isinstance(add_extra_convs, bool):
+            self.add_extra_convs = 'on_input' if add_extra_convs else False
+        else:
+            self.add_extra_convs = add_extra_convs
+        self.relu_before_extra_convs = bool(relu_before_extra_convs)
 
-    def init_weights(self):
-        for conv in (*self.laterals, *self.outputs):
+        self.lateral_convs = nn.ModuleList()
+        self.fpn_convs = nn.ModuleList()
+
+        for i in range(self.start_level, self.backbone_end_level):
+            self.lateral_convs.append(nn.Conv(self.in_channels[i], self.out_channels, 1))
+            self.fpn_convs.append(nn.Conv(self.out_channels, self.out_channels, 3, padding=1))
+
+        extra_levels = self.num_outs - (self.backbone_end_level - self.start_level)
+        if self.add_extra_convs and extra_levels >= 1:
+            for i in range(extra_levels):
+                if i == 0 and self.add_extra_convs == 'on_input':
+                    in_ch = self.in_channels[self.backbone_end_level - 1]
+                else:
+                    in_ch = self.out_channels
+                self.fpn_convs.append(
+                    nn.Conv(in_ch, self.out_channels, 3, stride=2, padding=1))
+
+    def init_weights(self) -> None:
+        for conv in (*self.lateral_convs, *self.fpn_convs):
             jt.init.xavier_uniform_(conv.weight)
-            jt.init.constant_(conv.bias, 0.)
+            if conv.bias is not None:
+                jt.init.constant_(conv.bias, 0.0)
 
-    def execute(self, features):
-        levels = [conv(x) for conv, x in zip(self.laterals, features)]
-        for i in (1, 0):
-            levels[i] = levels[i] + nn.interpolate(
-                levels[i + 1], size=levels[i].shape[2:], mode='nearest')
-        out = [self.outputs[i](x) for i, x in enumerate(levels)]
-        out.append(self.outputs[3](out[-1]))
-        out.append(self.outputs[4](nn.relu(out[-1])))
-        return out
+    def execute(self, inputs):
+        assert len(inputs) == self.num_ins, (
+            f'FPN expected {self.num_ins} input levels, got {len(inputs)}')
+
+        laterals = [
+            conv(inputs[i + self.start_level])
+            for i, conv in enumerate(self.lateral_convs)
+        ]
+
+        used_backbone_levels = len(laterals)
+        for i in range(used_backbone_levels - 1, 0, -1):
+            laterals[i - 1] = laterals[i - 1] + nn.interpolate(
+                laterals[i], size=laterals[i - 1].shape[2:], mode='nearest')
+
+        outs = [
+            self.fpn_convs[i](laterals[i])
+            for i in range(used_backbone_levels)
+        ]
+
+        if self.num_outs > len(outs):
+            if not self.add_extra_convs:
+                for _ in range(self.num_outs - len(outs)):
+                    outs.append(nn.pool(outs[-1], kernel_size=1, op='maximum', stride=2))
+            else:
+                if self.add_extra_convs == 'on_input':
+                    extra_source = inputs[self.backbone_end_level - 1]
+                elif self.add_extra_convs == 'on_lateral':
+                    extra_source = laterals[-1]
+                elif self.add_extra_convs == 'on_output':
+                    extra_source = outs[-1]
+                else:
+                    raise ValueError(
+                        f'Unsupported add_extra_convs={self.add_extra_convs!r}')
+                outs.append(self.fpn_convs[used_backbone_levels](extra_source))
+                for i in range(used_backbone_levels + 1, self.num_outs):
+                    src = nn.relu(outs[-1]) if self.relu_before_extra_convs else outs[-1]
+                    outs.append(self.fpn_convs[i](src))
+        return tuple(outs)

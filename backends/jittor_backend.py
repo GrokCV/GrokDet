@@ -174,21 +174,9 @@ def setup_runtime_environment(env_cfg: Dict[str, Any], distributed: bool) -> Non
 
 
 def default_collate(batch: List[Dict]) -> Dict:
-    """Collate list of sample dicts using NumPy arrays + BaseDataElement lists."""
-    from mmengine.structures import BaseDataElement
-
-    collated_batch: Dict[str, Any] = {}
+    """Collate list of sample dicts into lists per key (padded in preprocessor)."""
     elem = batch[0]
-    for key in elem:
-        values = [d[key] for d in batch]
-        first = values[0]
-        if isinstance(first, (np.ndarray, jt.Var)):
-            collated_batch[key] = values
-        elif isinstance(first, BaseDataElement):
-            collated_batch[key] = values
-        else:
-            collated_batch[key] = values
-    return collated_batch
+    return {key: [d[key] for d in batch] for key in elem}
 
 
 class JtDataLoader:
@@ -471,7 +459,7 @@ def build_optim_wrapper(model: jt.Module,
                         logger=None) -> JtOptimWrapper:
     cfg = optim_wrapper_cfg.copy()
     if cfg.pop('type', 'OptimWrapper') != 'OptimWrapper':
-        raise NotImplementedError('Jittor FCOS requires an FP32 OptimWrapper.')
+        raise NotImplementedError('Jittor backend currently supports FP32 OptimWrapper only.')
     optimizer_cfg = cfg.pop('optimizer', None)
     if not isinstance(optimizer_cfg, dict):
         raise ValueError('optim_wrapper.optimizer must be a dict.')
@@ -601,7 +589,7 @@ def load_checkpoint(model: jt.Module,
 
 def init_distributed(env_cfg: Dict[str, Any], launcher: str) -> bool:
     if jt.in_mpi or launcher != 'none':
-        raise NotImplementedError('Jittor FCOS supports single-process training.')
+        raise NotImplementedError('Jittor backend currently supports single-process training.')
     return False
 
 

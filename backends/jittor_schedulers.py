@@ -26,10 +26,7 @@ class _JtParamScheduler:
         self.by_epoch = bool(by_epoch)
         self.verbose = verbose
 
-        self.base_values = [
-            float(group.get(param_name, getattr(optimizer, param_name, 0.0)))
-            for group in optimizer.param_groups
-        ]
+        self.base_values = self._current_values()
         self.last_step = int(last_step)
         self._global_step = -1
         self.step()
@@ -57,6 +54,15 @@ class _JtParamScheduler:
             end=iter_end,
             by_epoch=False,
             **kwargs)
+
+    def _current_values(self) -> List[float]:
+        default_lr = float(
+            getattr(self.optimizer, 'lr',
+                    getattr(getattr(self.optimizer, 'optimizer', None), 'lr', 0.0)))
+        return [
+            float(group.get(self.param_name, default_lr))
+            for group in self.optimizer.param_groups
+        ]
 
     def _get_value(self) -> List[float]:
         raise NotImplementedError
@@ -117,7 +123,7 @@ class ConstantLR(_JtParamScheduler):
 
     def _get_value(self) -> List[float]:
         factor = constant_factor(self.last_step, self.end-self.begin-1, self.factor)
-        return [group['lr'] * factor for group in self.optimizer.param_groups]
+        return [v * factor for v in self._current_values()]
 
 
 class LinearLR(_JtParamScheduler):
@@ -134,7 +140,7 @@ class LinearLR(_JtParamScheduler):
                  verbose: bool = False) -> None:
         self.start_factor = float(start_factor)
         self.end_factor = float(end_factor)
-        self.total_iters = max(1, int(end) - int(begin))
+        self.total_iters = max(1, int(end) - int(begin) - 1)
         super().__init__(
             optimizer,
             param_name='lr',
@@ -145,9 +151,21 @@ class LinearLR(_JtParamScheduler):
             verbose=verbose)
 
     def _get_value(self) -> List[float]:
-        progress = min(1.0, max(0.0, self.last_step / float(self.total_iters)))
-        factor = self.start_factor + (self.end_factor - self.start_factor) * progress
-        return [base * factor for base in self.base_values]
+        # Chainable linear multiplier matching MMEngine LinearParamScheduler.
+        if self.last_step == 0:
+            return [v * self.start_factor for v in self._current_values()]
+        if self.last_step > self.total_iters:
+            return self._current_values()
+        prev_f = self.start_factor + (
+            self.end_factor - self.start_factor) * (
+                (self.last_step - 1) / float(self.total_iters))
+        curr_f = self.start_factor + (
+            self.end_factor - self.start_factor) * (
+                self.last_step / float(self.total_iters))
+        if prev_f == 0.0:
+            return [base * curr_f for base in self.base_values]
+        factor = curr_f / prev_f
+        return [v * factor for v in self._current_values()]
 
 
 class MultiStepLR(_JtParamScheduler):
@@ -175,7 +193,7 @@ class MultiStepLR(_JtParamScheduler):
 
     def _get_value(self) -> List[float]:
         factor = milestone_factor(self.last_step, self.milestones, self.gamma)
-        return [group['lr'] * factor for group in self.optimizer.param_groups]
+        return [v * factor for v in self._current_values()]
 
 
 class CosineAnnealingLR(_JtParamScheduler):
@@ -204,13 +222,23 @@ class CosineAnnealingLR(_JtParamScheduler):
             verbose=verbose)
 
     def _get_value(self) -> List[float]:
+        # Chainable cosine update matching MMEngine CosineAnnealingParamScheduler.
+        if self.last_step == 0:
+            return self._current_values()
         step = min(self.last_step, self.T_max)
-        cosine = 0.5 * (1.0 + math.cos(math.pi * step / float(max(1, self.T_max))))
+        prev_step = min(self.last_step - 1, self.T_max)
+        t_max = float(max(1, self.T_max))
+        prev_cos = 0.5 * (1.0 + math.cos(math.pi * prev_step / t_max))
+        curr_cos = 0.5 * (1.0 + math.cos(math.pi * step / t_max))
         values = []
-        for base in self.base_values:
+        for curr, base in zip(self._current_values(), self.base_values):
             eta_min = (base * self.eta_min_ratio
                        if self.eta_min_ratio is not None else self.eta_min)
-            values.append(eta_min + (base - eta_min) * cosine)
+            if prev_cos == 0.0:
+                values.append(eta_min)
+            else:
+                ratio = curr_cos / prev_cos
+                values.append(eta_min + (curr - eta_min) * ratio)
         return values
 
 

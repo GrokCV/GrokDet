@@ -85,7 +85,7 @@ __all__ = [
     'BACKEND', 'NAME', 'backend',
     'DatasetBase', 'SamplerBase', 'BatchSamplerBase', 'Sequential',
     'is_tensor', 'is_module', 'to_tensor', 'to_numpy', 'tensor_to_float',
-    'randperm', 'no_grad', 'inference_mode', 'to_device', 'resolve_device',
+    'make_sampler_generator', 'randperm', 'no_grad', 'inference_mode', 'to_device', 'resolve_device',
     'set_seed', 'setup_runtime_environment', 'get_catalog_modules',
     'default_collate', 'build_dataloader', 'build_optim_wrapper',
     'save_checkpoint', 'load_checkpoint', 'init_distributed', 'get_dist_info',

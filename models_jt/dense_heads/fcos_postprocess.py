@@ -1,65 +1,78 @@
-import numpy as np
 import jittor as jt
+import numpy as np
 from mmengine.structures import InstanceData
 
-
-def classwise_nms(boxes, scores, labels, threshold, limit):
-    """Suppress overlapping xyxy boxes in score order, up to the output cap."""
-    areas = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
-    order = np.argsort(-scores, kind='stable')
-    keep = []
-    while len(order) and len(keep) < limit:
-        best, rest = order[0], order[1:]
-        keep.append(best)
-        same = labels[rest] == labels[best]
-        peers = rest[same]
-        wh = (np.minimum(boxes[best, 2:], boxes[peers, 2:])
-              - np.maximum(boxes[best, :2], boxes[peers, :2]))
-        overlap = np.prod(np.maximum(wh, 0), axis=1)
-        suppress = same.copy()
-        suppress[same] = overlap > threshold * (areas[best] + areas[peers] - overlap)
-        order = rest[~suppress]
-    return np.asarray(keep, dtype=np.intp)
+from ..ops import batched_nms
 
 
-def predict(levels, samples, strides, cfg):
+def predict(levels, samples, strides, cfg, norm_on_bbox: bool = False):
+    """Decode FCOS multi-level outputs using native Jittor ``jt.nms``."""
+    score_thr = float(cfg['score_thr'])
+    nms_pre = int(cfg.get('nms_pre', 1000))
+    min_bbox_size = float(cfg.get('min_bbox_size', 0))
+    iou_thr = float(cfg['nms']['iou_threshold'])
+    max_per_img = int(cfg.get('max_per_img', 100))
+
     for i, sample in enumerate(samples):
-        boxes, scores, labels = [], [], []
+        boxes_list, scores_list, labels_list = [], [], []
         for (cls, reg, center), stride in zip(levels, strides):
             height, width = cls.shape[2:]
             prob = cls[i].sigmoid().reshape(-1)
-            candidates = jt.where(prob > cfg['score_thr'])[0]
+            candidates = jt.where(prob > score_thr)[0]
             if not candidates.numel():
                 continue
             values = prob[candidates]
-            limit = cfg['nms_pre']
-            if 0 < limit < candidates.numel():
-                values, order = jt.topk(values, limit)
+            if 0 < nms_pre < candidates.numel():
+                values, order = jt.topk(values, nms_pre)
                 candidates = candidates[order]
             point = candidates % (height * width)
             label = candidates // (height * width)
-            x = (point % width) * stride + stride // 2
-            y = (point // width) * stride + stride // 2
+            x = (point % width).float32() * stride + stride // 2
+            y = (point // width).float32() * stride + stride // 2
             distances = reg[i].reshape(4, -1)[:, point]
-            boxes.append(jt.stack([x-distances[0], y-distances[1],
-                                   x+distances[2], y+distances[3]], dim=1))
-            scores.append(values * center[i].reshape(-1)[point].sigmoid())
-            labels.append(label)
-        if boxes:
-            b = jt.concat(boxes).numpy()
-            s = jt.concat(scores).numpy()
-            c = jt.concat(labels).numpy().astype(np.int64)
+            if norm_on_bbox:
+                distances = distances * float(stride)
+            boxes_list.append(
+                jt.stack([
+                    x - distances[0], y - distances[1],
+                    x + distances[2], y + distances[3]
+                ], dim=1))
+            scores_list.append(values * center[i].reshape(-1)[point].sigmoid())
+            labels_list.append(label)
+
+        if boxes_list:
+            b_var = jt.concat(boxes_list, dim=0)
+            s_var = jt.concat(scores_list, dim=0)
+            c_var = jt.concat(labels_list, dim=0)
+
+            h, w = sample.img_shape[:2]
+            b_var = jt.stack([
+                b_var[:, 0].clamp(0.0, float(w)),
+                b_var[:, 1].clamp(0.0, float(h)),
+                b_var[:, 2].clamp(0.0, float(w)),
+                b_var[:, 3].clamp(0.0, float(h)),
+            ], dim=1)
+
+            sf = np.asarray(sample.scale_factor, dtype=np.float32).reshape(-1)
+            sf4 = np.tile(sf, 2) if sf.size == 2 else sf[:4]
+            b_var = b_var / jt.array(sf4)[None, :]
+
+            if min_bbox_size >= 0:
+                valid = ((b_var[:, 2] - b_var[:, 0]) > min_bbox_size) & (
+                    (b_var[:, 3] - b_var[:, 1]) > min_bbox_size)
+                valid_idx = jt.where(valid)[0]
+                b_var = b_var[valid_idx]
+                s_var = s_var[valid_idx]
+                c_var = c_var[valid_idx]
+
+            keep = batched_nms(b_var, s_var, c_var, iou_thr, max_num=max_per_img)
+            b = b_var[keep].numpy().astype(np.float32)
+            s = s_var[keep].numpy().astype(np.float32)
+            c = c_var[keep].numpy().astype(np.int64)
         else:
             b = np.empty((0, 4), np.float32)
             s = np.empty(0, np.float32)
             c = np.empty(0, np.int64)
-        h, w = sample.img_shape[:2]
-        b = np.clip(b, 0, [w, h, w, h]).astype(np.float32)
-        b /= np.tile(sample.scale_factor, 2)
-        valid = ((b[:, 2:] - b[:, :2]) > cfg['min_bbox_size']).all(1)
-        b, s, c = b[valid], s[valid], c[valid]
-        keep = classwise_nms(b, s, c, cfg['nms']['iou_threshold'], cfg['max_per_img'])
-        sample.pred_instances = InstanceData(bboxes=b[keep],
-                                             scores=s[keep],
-                                             labels=c[keep])
+
+        sample.pred_instances = InstanceData(bboxes=b, scores=s, labels=c)
     return samples

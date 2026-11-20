@@ -1,3 +1,4 @@
 from .fcos import FCOS
+from .single_stage import SingleStageDetector
 
-__all__ = ['FCOS']
+__all__ = ['SingleStageDetector', 'FCOS']

@@ -60,7 +60,7 @@ JITTOR_CATALOG_MODULES: Dict[str, str] = {
     'models.backbones': 'models_jt.backbones',
     'models.necks': 'models_jt.necks',
     'models.dense_heads': 'models_jt.dense_heads',
-
+    'models.losses': 'models_jt.losses',
     'models.data_preprocessors': 'models_jt.data_preprocessors',
     'mmengine.optim': 'backends.jittor_schedulers',
 }
