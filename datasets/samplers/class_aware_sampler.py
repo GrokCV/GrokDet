@@ -3,16 +3,11 @@ import math
 from typing import Dict, Iterator, Optional, Union
 
 import numpy as np
-import torch
+
+import backends
+from backends import SamplerBase as Sampler
 from mmengine.dataset import BaseDataset
-
 from mmengine.dist import get_dist_info, sync_random_seed
-from utils import get_dist_info,sync_random_seed
-
-from torch.utils.data import Sampler
-
-
-
 
 
 class ClassAwareSampler(Sampler):
@@ -91,8 +86,7 @@ class ClassAwareSampler(Sampler):
 
     def __iter__(self) -> Iterator[int]:
         # deterministically shuffle based on epoch
-        g = torch.Generator()
-        g.manual_seed(self.epoch + self.seed)
+        g = backends.make_sampler_generator(self.epoch + self.seed)
 
         # initialize label list
         label_iter_list = RandomCycleIter(self.valid_cat_inds, generator=g)
@@ -160,22 +154,20 @@ class RandomCycleIter:
 
     Example:
         >>> label_list = [0, 1, 2, 4, 5]
-        >>> g = torch.Generator()
-        >>> g.manual_seed(0)
+        >>> g = backends.make_sampler_generator(0)
         >>> label_iter_list = RandomCycleIter(label_list, generator=g)
         >>> index = next(label_iter_list)
     Args:
         data (list or ndarray): The data that needs to be shuffled.
-        generator: An torch.Generator object, which is used in setting the seed
-            for generating random numbers.
+        generator: Random number generator for the active backend.
     """  # noqa: W605
 
     def __init__(self,
                  data: Union[list, np.ndarray],
-                 generator: torch.Generator = None) -> None:
+                 generator=None) -> None:
         self.data = data
         self.length = len(data)
-        self.index = torch.randperm(self.length, generator=generator).numpy()
+        self.index = backends.randperm(self.length, generator=generator)
         self.i = 0
         self.generator = generator
 
@@ -187,8 +179,8 @@ class RandomCycleIter:
 
     def __next__(self):
         if self.i == self.length:
-            self.index = torch.randperm(
-                self.length, generator=self.generator).numpy()
+            self.index = backends.randperm(
+                self.length, generator=self.generator)
             self.i = 0
         idx = self.data[self.index[self.i]]
         self.i += 1

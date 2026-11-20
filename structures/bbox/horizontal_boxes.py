@@ -1,10 +1,26 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from typing import Optional, Tuple, TypeVar, Union
+from typing import Any, Optional, Tuple, TypeVar, Union
 
 import cv2
 import numpy as np
-import torch
-from torch import BoolTensor, Tensor
+try:
+    import torch
+    from torch import BoolTensor, Tensor
+    DeviceType = Union[str, torch.device]
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+        dtype = Any
+        device = Any
+        Size = tuple
+        float32 = np.float32
+        bool = np.bool_
+        def __getattr__(self, name):
+            return Any
+    torch = _TorchStub()
+    BoolTensor = Any
+    Tensor = Any
+    DeviceType = Union[str, Any]
 
 from ..mask.structures import BitmapMasks, PolygonMasks
 from .base_boxes import BaseBoxes
@@ -12,7 +28,6 @@ from .bbox_overlaps import bbox_overlaps
 from .box_type import register_box
 
 T = TypeVar('T')
-DeviceType = Union[str, torch.device]
 MaskType = Union[BitmapMasks, PolygonMasks]
 
 

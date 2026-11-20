@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 
 import numpy as np
-import torch.multiprocessing as mp
+import multiprocessing as mp
 from mmengine.logging import MMLogger
 from pycocotools.cocoeval import COCOeval
 from tqdm import tqdm

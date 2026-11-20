@@ -7,7 +7,10 @@ from collections import defaultdict
 from typing import List, Sequence, Tuple, Union
 
 import numpy as np
-from torch.utils.data.dataset import ConcatDataset as _ConcatDataset
+try:
+    from torch.utils.data.dataset import ConcatDataset as _ConcatDataset
+except ImportError:
+    from backends import DatasetBase as _ConcatDataset
 
 from mmengine.logging import print_log
 # from mmengine.registry import DATASETS

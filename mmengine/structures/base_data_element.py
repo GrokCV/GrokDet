@@ -3,7 +3,11 @@ import copy
 from typing import Any, Iterator, Optional, Tuple, Type, Union
 
 import numpy as np
-import torch
+import backends
+try:
+    import torch
+except ImportError:
+    torch = None
 
 
 class BaseDataElement:
@@ -493,7 +497,7 @@ class BaseDataElement:
         """Convert all tensors to CPU in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
+            if isinstance(v, BaseDataElement) or (torch is not None and isinstance(v, torch.Tensor)):
                 v = v.cpu()
                 data = {k: v}
                 new_data.set_data(data)
@@ -504,7 +508,7 @@ class BaseDataElement:
         """Convert all tensors to GPU in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
+            if isinstance(v, BaseDataElement) or (torch is not None and isinstance(v, torch.Tensor)):
                 v = v.cuda()
                 data = {k: v}
                 new_data.set_data(data)
@@ -515,7 +519,7 @@ class BaseDataElement:
         """Convert all tensors to musa in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
+            if isinstance(v, BaseDataElement) or (torch is not None and isinstance(v, torch.Tensor)):
                 v = v.musa()
                 data = {k: v}
                 new_data.set_data(data)
@@ -526,7 +530,7 @@ class BaseDataElement:
         """Convert all tensors to NPU in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
+            if isinstance(v, BaseDataElement) or (torch is not None and isinstance(v, torch.Tensor)):
                 v = v.npu()
                 data = {k: v}
                 new_data.set_data(data)
@@ -536,7 +540,7 @@ class BaseDataElement:
         """Convert all tensors to MLU in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
+            if isinstance(v, BaseDataElement) or (torch is not None and isinstance(v, torch.Tensor)):
                 v = v.mlu()
                 data = {k: v}
                 new_data.set_data(data)
@@ -547,10 +551,13 @@ class BaseDataElement:
         """Detach all tensors in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
+            if isinstance(v, BaseDataElement) or (torch is not None and isinstance(v, torch.Tensor)):
                 v = v.detach()
                 data = {k: v}
                 new_data.set_data(data)
+            elif backends.is_tensor(v):
+                v = v.stop_grad()
+                new_data.set_data({k: v})
         return new_data
 
     # Tensor-like methods
@@ -558,10 +565,12 @@ class BaseDataElement:
         """Convert all tensors to np.ndarray in data."""
         new_data = self.new()
         for k, v in self.items():
-            if isinstance(v, (torch.Tensor, BaseDataElement)):
-                v = v.detach().cpu().numpy()
-                data = {k: v}
-                new_data.set_data(data)
+            if isinstance(v, BaseDataElement):
+                v = v.numpy()
+                new_data.set_data({k: v})
+            elif backends.is_tensor(v):
+                v = backends.to_numpy(v)
+                new_data.set_data({k: v})
         return new_data
 
     def to_tensor(self) -> 'BaseDataElement':
@@ -570,7 +579,7 @@ class BaseDataElement:
         for k, v in self.items():
             data = {}
             if isinstance(v, np.ndarray):
-                v = torch.from_numpy(v)
+                v = backends.to_tensor(v)
                 data[k] = v
             elif isinstance(v, BaseDataElement):
                 v = v.to_tensor()

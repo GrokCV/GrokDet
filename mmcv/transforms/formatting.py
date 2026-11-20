@@ -3,7 +3,7 @@ from typing import Sequence, Union
 
 #import mmengine
 import numpy as np
-import torch
+import backends
 
 from .base import BaseTransform
 
@@ -14,34 +14,9 @@ def is_str(x):
     """
     return isinstance(x, str)
 
-def to_tensor(
-    data: Union[torch.Tensor, np.ndarray, Sequence, int,
-                float]) -> torch.Tensor:
-    """Convert objects of various python types to :obj:`torch.Tensor`.
-
-    Supported types are: :class:`numpy.ndarray`, :class:`torch.Tensor`,
-    :class:`Sequence`, :class:`int` and :class:`float`.
-
-    Args:
-        data (torch.Tensor | numpy.ndarray | Sequence | int | float): Data to
-            be converted.
-
-    Returns:
-        torch.Tensor: the converted data.
-    """
-
-    if isinstance(data, torch.Tensor):
-        return data
-    elif isinstance(data, np.ndarray):
-        return torch.from_numpy(data)
-    elif isinstance(data, Sequence) and not is_str(data):
-        return torch.tensor(data)
-    elif isinstance(data, int):
-        return torch.LongTensor([data])
-    elif isinstance(data, float):
-        return torch.FloatTensor([data])
-    else:
-        raise TypeError(f'type {type(data)} cannot be converted to tensor.')
+def to_tensor(data):
+    """Convert objects of various python types via the active backend."""
+    return backends.to_tensor(data)
 
 
 

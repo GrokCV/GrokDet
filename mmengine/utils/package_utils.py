@@ -1,6 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os.path as osp
 import subprocess
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, distribution
 
 
@@ -102,3 +103,14 @@ def call_command(cmd: list) -> None:
 def install_package(package: str):
     if not is_installed(package):
         call_command(['python', '-m', 'pip', 'install', package])
+
+
+def load_lazy_export(name, modules, namespace):
+    """Load and cache a name from a package's explicit export table."""
+    package = namespace['__name__']
+    if name not in modules:
+        raise AttributeError(f'module {package!r} has no attribute {name!r}')
+    module = import_module(f'.{modules[name]}', package)
+    value = getattr(module, name)
+    namespace[name] = value
+    return value

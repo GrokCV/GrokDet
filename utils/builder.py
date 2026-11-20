@@ -1,11 +1,7 @@
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from typing import Dict, Any, List, Type, Optional, Sequence as TypingSequence
-from torch.utils.data import DataLoader, Dataset, Sampler
+from typing import Any, Dict, List, Optional, Sequence as TypingSequence, Type
 
+import backends
 from utils.explicit_catalogs import get_explicit_catalog
-from mmengine.structures import BaseDataElement
 
 
 class ClassResolutionError(ImportError):
@@ -21,15 +17,7 @@ class CatalogSymbolNotFoundError(ImportError):
 
 
 def get_module_class(module_path: str, class_name: str) -> Type:
-    """Get class from an explicit static catalog.
-    
-    Args:
-        module_path (str): Logical package key
-        class_name (str): Name of the symbol
-        
-    Returns:
-        Type: The class object
-    """
+    """Get class from an explicit static catalog."""
     explicit_catalog = get_explicit_catalog(module_path)
     if class_name in explicit_catalog:
         return explicit_catalog[class_name]
@@ -41,12 +29,14 @@ def get_module_class(module_path: str, class_name: str) -> Type:
         f'{supported}')
 
 
-def _resolve_basic_layer_class(layer_type: str) -> Optional[Type[nn.Module]]:
-    """Resolve basic nn/mmcv layer class by type name."""
+def _resolve_basic_layer_class(layer_type: str) -> Optional[Type]:
+    """Resolve basic nn/mmcv layer class by type name (PyTorch backend)."""
     if not isinstance(layer_type, str) or not layer_type:
         return None
+    if backends.NAME != 'pytorch':
+        return None
 
-    # Prefer mmcv wrappers first (e.g. Linear handles empty tensor edge cases).
+    import torch.nn as nn
     from mmcv.cnn import bricks as mmcv_bricks
 
     if hasattr(mmcv_bricks, layer_type):
@@ -62,18 +52,20 @@ def _resolve_basic_layer_class(layer_type: str) -> Optional[Type[nn.Module]]:
     return None
 
 
-def build_basic_layer(cfg: Dict) -> nn.Module:
+def build_basic_layer(cfg: Any):
     """Build basic nn/mmcv layer modules such as Linear/Conv/Norm/Activation."""
-    if isinstance(cfg, nn.Module):
+    if backends.is_module(cfg):
         return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
 
     cfg_ = cfg.copy()
     layer_type = cfg_.pop('type', None)
+    if isinstance(layer_type, type):
+        return layer_type(**cfg_)
     if not isinstance(layer_type, str):
         raise TypeError(
-            f'cfg["type"] for basic layer must be a str, but got {type(layer_type)}')
+            f'cfg["type"] for basic layer must be a str or class, but got {type(layer_type)}')
 
     layer_cls = _resolve_basic_layer_class(layer_type)
     if layer_cls is None:
@@ -87,23 +79,21 @@ def build_basic_layer(cfg: Dict) -> nn.Module:
 
 
 def build_from_config(
-    cfg: Dict,
+    cfg: Any,
     search_paths: TypingSequence[str],
     default_args: Optional[Dict[str, Any]] = None) -> Any:
     """Build an object from config with explicit module search paths.
 
-    Args:
-        cfg (dict): Config dict that contains key ``type``.
-        search_paths (list[str]): Module paths used to resolve ``type``.
-
-    Returns:
-        Any: The built object.
+    Supports three forms:
+    - An already-instantiated model/module object (returned as-is).
+    - A config dict with ``type=<Class>`` (instantiated directly).
+    - A config dict with ``type='<ClassName>'`` (resolved via static whitelist).
     """
-    if isinstance(cfg, nn.Module):
+    if backends.is_module(cfg):
         return cfg
 
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     if not search_paths:
         raise ValueError('search_paths must not be empty')
 
@@ -121,9 +111,8 @@ def build_from_config(
         for module_path in search_paths:
             try:
                 obj_cls = get_module_class(module_path, obj_type)
-            except CatalogSymbolNotFoundError as e:
+            except (CatalogSymbolNotFoundError, KeyError) as e:
                 resolve_errors.append(f'{module_path}: {e}')
-
             else:
                 try:
                     return obj_cls(**cfg_)
@@ -147,106 +136,66 @@ def build_from_config(
         f'cfg["type"] must be a str or class, but got {type(obj_type)}')
 
 
-def build_backbone(cfg: Dict) -> nn.Module:
-    """Build backbone network.
-    
-    Args:
-        cfg (dict): Backbone configuration
-        
-    Returns:
-        nn.Module: Backbone module
-    """
+def build_backbone(cfg: Any):
+    """Build backbone network."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-    
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.backbones'])
 
 
-def build_neck(cfg: Dict) -> nn.Module:
-    """Build feature fusion network.
-    
-    Args:
-        cfg (dict): Neck configuration
-        
-    Returns:
-        nn.Module: Neck module
-    """
+def build_neck(cfg: Any):
+    """Build feature fusion network."""
+    if backends.is_module(cfg):
+        return cfg
     if isinstance(cfg, list):
         if len(cfg) == 0:
             raise ValueError('cfg list for neck must not be empty')
-        return nn.Sequential(*[build_neck(neck_cfg) for neck_cfg in cfg])
-
+        return backends.Sequential(*[build_neck(neck_cfg) for neck_cfg in cfg])
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict or list, but got {type(cfg)}')
-
+        raise TypeError(f'cfg must be a dict, list, or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.necks'])
 
 
-def build_conv(cfg: Dict) -> nn.Module:
-    """Build convolution-like interaction module.
-
-    Args:
-        cfg (dict): Module configuration
-
-    Returns:
-        nn.Module: Built module
-    """
+def build_conv(cfg: Any):
+    """Build convolution-like interaction module."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-
-    module_candidates = [
-        'models.layers',
-        'models.layers.transformer',
-    ]
-    return build_from_config(cfg, module_candidates)
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
+    return build_from_config(cfg, ['models.layers', 'models.layers.transformer'])
 
 
-def build_layer(cfg: Dict) -> nn.Module:
-    """Build layer components.
-    
-    Args:
-        cfg (dict): Layer configuration
-        
-    Returns:
-        nn.Module: Layer module
-    """
+def build_layer(cfg: Any):
+    """Build layer components."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-    
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.layers'])
 
 
-def build_loss(cfg: Dict) -> nn.Module:
-    """Build loss function.
-    
-    Args:
-        cfg (dict): Loss configuration
-        
-    Returns:
-        nn.Module: Loss module
-    """
+def build_loss(cfg: Any):
+    """Build loss function."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-    
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.losses'])
 
 
-def build_head(cfg: Dict) -> nn.Module:
-    """Build detection head.
-    
-    Args:
-        cfg (dict): Head configuration
-        
-    Returns:
-        nn.Module: Head module
-    """
+def build_head(cfg: Any):
+    """Build detection head."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
 
     obj_type = cfg.get('type')
     if isinstance(obj_type, str) and _resolve_basic_layer_class(obj_type) is not None:
         return build_basic_layer(cfg)
-    
+
     head_search_paths = [
         'models.dense_heads',
         'models.seg_heads',
@@ -255,9 +204,8 @@ def build_head(cfg: Dict) -> nn.Module:
         'models.roi_heads.bbox_heads',
         'models.roi_heads.mask_heads',
         'models.roi_heads.roi_extractors',
-        'models.roi_heads.shared_heads'
+        'models.roi_heads.shared_heads',
     ]
-
     return build_from_config(cfg, head_search_paths)
 
 
@@ -269,163 +217,129 @@ TOP_LEVEL_MODEL_PATHS = (
 )
 
 
-def build_model(cfg: Dict) -> nn.Module:
+def build_model(cfg: Any):
     """Build a top-level detector, MOT, VIS, or ReID model."""
-    if isinstance(cfg, nn.Module):
+    if backends.is_module(cfg):
         return cfg
     if not isinstance(cfg, dict):
         raise TypeError(
-            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
-
+            f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, TOP_LEVEL_MODEL_PATHS)
 
 
-def build_detector(cfg: Dict) -> nn.Module:
-    """Build detector.
-    
-    Args:
-        cfg (dict): Detector configuration
-        
-    Returns:
-        nn.Module: Detector module
-    """
+def build_detector(cfg: Any):
+    """Build detector."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-    
-    # 直接实例化 detector，让 detector 内部自己调用 build_*。
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.detectors'])
 
 
-def build_tracker(cfg: Dict) -> nn.Module:
-    """Build tracker.
-
-    Args:
-        cfg (dict): Tracker configuration
-
-    Returns:
-        nn.Module: Tracker module
-    """
+def build_tracker(cfg: Any):
+    """Build tracker."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.trackers'])
 
 
-def build_tracking_head(cfg: Dict) -> nn.Module:
+def build_tracking_head(cfg: Any):
     """Build a trainable tracking head."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.tracking_heads'])
 
 
-def build_reid(cfg: Dict) -> nn.Module:
+def build_reid(cfg: Any):
     """Build a ReID model."""
-    if isinstance(cfg, nn.Module):
+    if backends.is_module(cfg):
         return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(
-            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
-
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.reid'])
 
 
-def build_reid_neck(cfg: Dict) -> nn.Module:
+def build_reid_neck(cfg: Any):
     """Build a ReID-specific feature neck."""
-    if isinstance(cfg, nn.Module):
+    if backends.is_module(cfg):
         return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(
-            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.reid'])
 
 
-def build_reid_head(cfg: Dict) -> nn.Module:
+def build_reid_head(cfg: Any):
     """Build a ReID-specific embedding head."""
-    if isinstance(cfg, nn.Module):
+    if backends.is_module(cfg):
         return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(
-            f'cfg must be a dict or nn.Module, but got {type(cfg)}')
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.reid'])
 
 
-def build_pipeline(pipeline_cfg: List[Dict]) -> List:
-    """Build data processing pipeline.
-    
-    Args:
-        pipeline_cfg (list[dict]): Pipeline configuration list
-        
-    Returns:
-        list: List of transform objects
-    """
+def build_pipeline(pipeline_cfg: List[Any]) -> List:
+    """Build data processing pipeline."""
     pipeline = []
     for transform_cfg in pipeline_cfg:
+        if callable(transform_cfg) and not isinstance(transform_cfg, type):
+            pipeline.append(transform_cfg)
+            continue
         if not isinstance(transform_cfg, dict):
-            raise TypeError(f'pipeline config must be a dict, but got {type(transform_cfg)}')
-
-        module_candidates = [
-            'datasets.transforms',
-            'mmcv.transforms',
-        ]
-        pipeline.append(build_from_config(transform_cfg, module_candidates))
-
+            raise TypeError(
+                f'pipeline config must be a dict or callable, but got {type(transform_cfg)}')
+        pipeline.append(
+            build_from_config(transform_cfg, ['datasets.transforms', 'mmcv.transforms']))
     return pipeline
 
 
-def build_dataset(cfg: Dict) -> Any:
-    """Build dataset.
-
-    Args:
-        cfg (dict): Dataset configuration
-
-    Returns:
-        Dataset: The built dataset object
-    """
+def build_dataset(cfg: Any) -> Any:
+    """Build dataset."""
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+        if hasattr(cfg, '__len__') and hasattr(cfg, '__getitem__'):
+            return cfg
+        raise TypeError(f'cfg must be a dict or Dataset, but got {type(cfg)}')
 
     cfg = cfg.copy()
     dataset_type = cfg.pop('type')
-
-    # Build data processing pipeline if it exists
     if 'pipeline' in cfg:
-        # 复用 build_pipeline 函数
         cfg['pipeline'] = build_pipeline(cfg['pipeline'])
     cfg['type'] = dataset_type
     return build_from_config(cfg, ['datasets'])
 
 
-def build_sampler(cfg: Optional[Dict], dataset) -> Optional[Sampler]:
+def build_sampler(cfg: Optional[Any], dataset) -> Optional[Any]:
     """Build dataloader sampler from config."""
     if cfg is None:
         return None
-    if isinstance(cfg, Sampler):
+    if isinstance(cfg, backends.SamplerBase):
         return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'sampler cfg must be a dict or Sampler, but got {type(cfg)}')
-
-    sampler = build_from_config(
+        raise TypeError(
+            f'sampler cfg must be a dict or Sampler, but got {type(cfg)}')
+    return build_from_config(
         cfg,
         ['mmengine.dataset', 'datasets.samplers'],
         default_args=dict(dataset=dataset))
 
-    return sampler
 
-
-def build_batch_sampler(cfg: Optional[Dict],
-                        sampler: Optional[Sampler],
+def build_batch_sampler(cfg: Optional[Any],
+                        sampler: Optional[Any],
                         batch_size: int,
                         drop_last: bool = False):
     """Build dataloader batch sampler from config."""
     if cfg is None:
         return None
+    if isinstance(cfg, backends.BatchSamplerBase):
+        return cfg
     if sampler is None:
         raise ValueError('batch_sampler requires a base sampler, but got None')
     if not isinstance(cfg, dict):
         raise TypeError(
-            f'batch_sampler cfg must be a dict, but got {type(cfg)}')
-
+            f'batch_sampler cfg must be a dict or BatchSampler, but got {type(cfg)}')
     return build_from_config(
         cfg,
         ['datasets.samplers'],
@@ -434,58 +348,8 @@ def build_batch_sampler(cfg: Optional[Dict],
 
 
 def default_collate(batch: List[Dict]) -> Dict:
-    """一个能够处理DetDataSample的自定义collate函数。
-
-    它将批次中的数据字典列表转换为一个单一的字典，
-    其中张量被堆叠，而DetDataSample和其他类型被收集到列表中。
-    """
-    collated_batch = {}
-    # 获取第一个样本的所有键
-    elem = batch[0]
-    for key in elem:
-        # 提取当前键在整个批次中的所有值
-        values = [d[key] for d in batch]
-        # 获取第一个值的类型
-        elem_type = type(values[0])
-
-        if isinstance(values[0], torch.Tensor):
-            # 张量默认直接堆叠；3D 图像张量支持右下补零后再堆叠。
-            if all(v.shape == values[0].shape for v in values):
-                collated_batch[key] = torch.stack(values, 0)
-            elif values[0].dim() == 3:
-                channels = values[0].shape[0]
-                if all(v.dim() == 3 and v.shape[0] == channels for v in values):
-                    max_h = max(v.shape[1] for v in values)
-                    max_w = max(v.shape[2] for v in values)
-                    padded = [
-                        F.pad(v, (0, max_w - v.shape[2], 0, max_h - v.shape[1]))
-                        for v in values
-                    ]
-                    collated_batch[key] = torch.stack(padded, 0)
-                else:
-                    shapes = [tuple(v.shape) for v in values]
-                    raise ValueError(
-                        f'Cannot collate tensor field "{key}" with '
-                        f'incompatible channels/shapes: {shapes}. '
-                        'Please provide a custom collate_fn.')
-            else:
-                shapes = [tuple(v.shape) for v in values]
-                raise ValueError(
-                    f'Cannot collate tensor field "{key}" with '
-                    f'inconsistent shapes: {shapes}. '
-                    'Please provide a custom collate_fn.')
-        elif isinstance(values[0], BaseDataElement):
-            # 如果是我们的自定义数据元素，则直接收集为列表
-            collated_batch[key] = values
-        elif isinstance(values[0], (int, float, str)):
-            # 对基本类型也收集为列表
-            collated_batch[key] = values
-        else:
-            # 对于其他类型，如numpy数组或字典，可以根据需要添加处理逻辑
-            # 这里我们简单地将它们收集到列表中
-            collated_batch[key] = values
-            
-    return collated_batch
+    """Delegate default collation to the active backend."""
+    return backends.default_collate(batch)
 
 
 def build_dataloader(dataset,
@@ -496,71 +360,28 @@ def build_dataloader(dataset,
                      batch_sampler=None,
                      collate_fn=None,
                      **kwargs):
-    """构建数据加载器
-    
-    Args:
-        dataset (Dataset): Dataset instance
-        batch_size (int): Batch size
-        num_workers (int): Number of workers
-        shuffle (bool): Whether to shuffle data
-        sampler (Sampler, optional): Base sampler
-        batch_sampler (Sampler, optional): Batch sampler
-        collate_fn (callable): Custom collate function
-        **kwargs: Additional keyword arguments for DataLoader
-        
-    Returns:
-        DataLoader: PyTorch数据加载器
-    """
-    
-    # DataLoader 约束：当 num_workers=0 时 timeout 必须为 0。
-    if num_workers == 0 and 'timeout' in kwargs and kwargs.get('timeout', 0) != 0:
-        raise ValueError(
-            "Invalid dataloader config: num_workers=0 requires timeout=0, "
-            f"but got timeout={kwargs.get('timeout')}")
-
-    # 关键修复：总是使用我们自定义的collate_fn，除非用户明确提供了其他的。
-    if collate_fn is None:
-        collate_fn = default_collate
-    
-    dataloader_kwargs = dict(
+    """Build dataloader via the active backend."""
+    return backends.build_dataloader(
         dataset=dataset,
+        batch_size=batch_size,
         num_workers=num_workers,
+        shuffle=shuffle,
+        sampler=sampler,
+        batch_sampler=batch_sampler,
         collate_fn=collate_fn,
         **kwargs)
 
-    if batch_sampler is not None:
-        dataloader_kwargs['batch_sampler'] = batch_sampler
-    else:
-        dataloader_kwargs['batch_size'] = batch_size
-        if sampler is not None:
-            dataloader_kwargs['sampler'] = sampler
-        else:
-            dataloader_kwargs['shuffle'] = shuffle
 
-    data_loader = DataLoader(**dataloader_kwargs)
-    return data_loader
-
-
-def build_evaluator(cfg):
-    """Build evaluator from config.
-    
-    Args:
-        cfg (dict): Config dict for evaluation.
-            It should contain:
-            - type (str): Evaluator type, e.g., 'CocoMetric', 'VOCMetric'
-            - Other parameters specific to each evaluator
-    
-    Returns:
-        object: Built evaluator.
-    """
+def build_evaluator(cfg: Any):
+    """Build evaluator from config or pass through instantiated evaluator."""
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+        if hasattr(cfg, 'process') and hasattr(cfg, 'evaluate'):
+            return cfg
+        raise TypeError(f'cfg must be a dict or Evaluator, but got {type(cfg)}')
 
     cfg = cfg.copy()
-    cfg.pop('interval', None)  # 运行频率由训练循环控制，不属于 evaluator 构造参数
+    cfg.pop('interval', None)
 
-    # MultiDatasetsEvaluator 等会把子 metric 放在 `metrics` 字段里，
-    # 这里递归提前实例化，避免依赖 MMEngine registry。
     if 'metrics' in cfg:
         metric_cfg = cfg['metrics']
         if isinstance(metric_cfg, dict) and 'type' in metric_cfg:
@@ -595,19 +416,11 @@ def build_evaluator(cfg):
             f'Error: {e}')
 
 
-def build_taskutils(cfg: Dict, default_args: Optional[Dict] = None) -> Any:
-    """Build task module utility.
-
-    Args:
-        cfg (dict): Task util configuration. It must contain a 'type' key.
-        default_args (dict, optional): Default kwargs that will be used when
-            keys are missing in cfg. This keeps compatibility with
-            MMEngine-style ``build_from_cfg`` call sites.
-
-    Returns:
-        Any: The built task util module instance.
-    """
+def build_taskutils(cfg: Any, default_args: Optional[Dict] = None) -> Any:
+    """Build task module utility."""
     if not isinstance(cfg, dict):
+        if callable(cfg) or hasattr(cfg, '__class__'):
+            return cfg
         raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
 
     module_candidates = [
@@ -615,44 +428,31 @@ def build_taskutils(cfg: Dict, default_args: Optional[Dict] = None) -> Any:
         'models.task_modules.coders',
         'models.task_modules.assigners',
         'models.task_modules.samplers',
-        'models.task_modules.tracking'
+        'models.task_modules.tracking',
     ]
     return build_from_config(cfg, module_candidates, default_args=default_args)
 
 
-def build_transform(cfg: Dict) -> Any:
-    """Build a single data transform from a config dict.
-
-    Args:
-        cfg (dict): Transform configuration
-
-    Returns:
-        object: The built transform object
-    """
+def build_transform(cfg: Any) -> Any:
+    """Build a single data transform from a config dict or callable."""
+    if callable(cfg) and not isinstance(cfg, type):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'Transform config must be a dict, but got {type(cfg)}')
-
-    module_candidates = [
-        'datasets.transforms',
-        'mmcv.transforms',
-    ]
-    return build_from_config(cfg, module_candidates)
+        raise TypeError(f'Transform config must be a dict or callable, but got {type(cfg)}')
+    return build_from_config(cfg, ['datasets.transforms', 'mmcv.transforms'])
 
 
-def build_plugin(cfg: Dict) -> nn.Module:
-    """Build plugin module (e.g. GeneralizedAttention, NonLocal, etc.).
-
-    Args:
-        cfg (dict): Plugin configuration
-
-    Returns:
-        nn.Module: Plugin module
-    """
+def build_plugin(cfg: Any):
+    """Build plugin module."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
 
     cfg = cfg.copy()
     plugin_type = cfg.pop('type')
+    if isinstance(plugin_type, type):
+        return plugin_type(**cfg)
 
     module_candidates = [
         'models.layers',
@@ -665,23 +465,18 @@ def build_plugin(cfg: Dict) -> nn.Module:
         try:
             plugin_cls = get_module_class(module_path, plugin_type)
             return plugin_cls(**cfg)
-        except CatalogSymbolNotFoundError as e:
+        except (CatalogSymbolNotFoundError, KeyError) as e:
             last_error = e
 
     raise ImportError(
         f'Failed to import plugin "{plugin_type}" from candidates '
         f'{module_candidates}. Last error: {last_error}')
 
-def build_language_model(cfg: Dict) -> nn.Module:
-    """Build language model.
 
-    Args:
-        cfg (dict): Language model configuration
-
-    Returns:
-        nn.Module: Language model module
-    """
+def build_language_model(cfg: Any):
+    """Build language model."""
+    if backends.is_module(cfg):
+        return cfg
     if not isinstance(cfg, dict):
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
-
+        raise TypeError(f'cfg must be a dict or Module, but got {type(cfg)}')
     return build_from_config(cfg, ['models.language_models'])

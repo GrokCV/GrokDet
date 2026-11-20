@@ -2,8 +2,8 @@
 from typing import Optional
 
 import torch.nn as nn
-from mmengine.model import is_model_wrapper
 
+from mmengine.model import is_model_wrapper
 from mmengine.hooks.hook import Hook
 
 

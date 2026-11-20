@@ -2,7 +2,12 @@
 from collections import OrderedDict
 
 from mmengine.dist import all_reduce_dict, get_dist_info
-from torch import nn
+try:
+    from torch import nn
+except ImportError:
+    class _NNStub:
+        Module = object
+    nn = _NNStub()
 
 from mmengine.hooks.hook import Hook
 

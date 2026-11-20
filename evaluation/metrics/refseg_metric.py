@@ -1,7 +1,10 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Sequence
 
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.evaluator import BaseMetric
 
 

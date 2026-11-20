@@ -2,11 +2,8 @@
 
 from typing import Any, List
 
-import mmengine.hooks  # noqa: F401
-from mmengine.model import (ExponentialMovingAverage, MomentumAnnealingEMA,
-                            StochasticWeightAverage)
-from mmengine.registry import HOOKS, MODELS
-
+import backends
+from mmengine.registry import HOOKS
 from utils.explicit_catalogs import get_explicit_catalog
 
 from .common import to_plain_dict
@@ -36,16 +33,7 @@ UNSUPPORTED_HOOK_TYPES = {
 
 
 def register_mmengine_model_helpers() -> None:
-    # ``ExpMomentumEMA`` is a GrokDet/MMDetection compatibility helper used by
-    # the shipped YOLOX and RTMDet configs. Keep these registrations local to
-    # the hook compatibility layer instead of exposing the business model
-    # catalog through MMEngine's MODELS registry.
-    from models.layers import ExpMomentumEMA
-
-    for cls in (StochasticWeightAverage, ExponentialMovingAverage,
-                MomentumAnnealingEMA, ExpMomentumEMA):
-        if MODELS.get(cls.__name__) is None:
-            MODELS.register_module(module=cls)
+    backends.register_hook_helpers()
 
 
 def normalize_hook_priority(priority: Any) -> Any:

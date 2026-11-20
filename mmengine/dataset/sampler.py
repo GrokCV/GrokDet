@@ -3,8 +3,8 @@ import itertools
 import math
 from typing import Iterator, Optional, Sized
 
-import torch
-from torch.utils.data import Sampler
+import backends
+from backends import SamplerBase as Sampler
 
 from mmengine.dist import get_dist_info, sync_random_seed
 # from mmengine.registry import DATA_SAMPLERS
@@ -69,11 +69,9 @@ class DefaultSampler(Sampler):
         """Iterate the indices."""
         # deterministically shuffle based on epoch and seed
         if self.shuffle:
-            g = torch.Generator()
-            g.manual_seed(self.seed + self.epoch)
-            indices = torch.randperm(len(self.dataset), generator=g).tolist()
+            indices = backends.randperm(len(self.dataset), seed=self.seed + self.epoch)
         else:
-            indices = torch.arange(len(self.dataset)).tolist()
+            indices = list(range(len(self.dataset)))
 
         # add extra samples to make it evenly divisible
         if self.round_up:
@@ -138,14 +136,13 @@ class InfiniteSampler(Sampler):
 
     def _infinite_indices(self) -> Iterator[int]:
         """Infinitely yield a sequence of indices."""
-        g = torch.Generator()
-        g.manual_seed(self.seed)
-        while True:
-            if self.shuffle:
-                yield from torch.randperm(self.size, generator=g).tolist()
-
-            else:
-                yield from torch.arange(self.size).tolist()
+        if self.shuffle:
+            generator = backends.make_sampler_generator(self.seed)
+            while True:
+                yield from backends.randperm(self.size, generator=generator)
+        else:
+            while True:
+                yield from range(self.size)
 
     def _indices_of_rank(self) -> Iterator[int]:
         """Slice the infinite indices by rank."""

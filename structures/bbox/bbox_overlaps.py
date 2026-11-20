@@ -1,5 +1,8 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 
 def fp16_clamp(x, min=None, max=None):

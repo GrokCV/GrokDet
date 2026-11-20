@@ -2,7 +2,7 @@
 
 from typing import Iterator
 
-import torch
+import backends
 
 from .builders import (build_val_evaluator, process_eval_batch,
                        reset_evaluator_results, set_epoch_for_dataloader)
@@ -249,7 +249,7 @@ class ValLoop:
             runner.hook_manager.call('before_val', runner)
             runner.hook_manager.call('before_val_epoch', runner)
 
-            with torch.no_grad():
+            with backends.no_grad():
                 for batch_idx, data_batch in enumerate(self.dataloader):
                     runner.hook_manager.call(
                         'before_val_iter',

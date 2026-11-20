@@ -1,7 +1,11 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Sequence
 
-from mmengine.model import is_model_wrapper
+try:
+    from mmengine.model import is_model_wrapper
+except ImportError:
+    def is_model_wrapper(model):
+        return False
 
 from mmengine.hooks.hook import Hook
 

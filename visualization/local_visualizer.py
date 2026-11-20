@@ -5,9 +5,16 @@ import cv2
 import mmcv
 import numpy as np
 
-import seaborn as sns
+try:
+    import seaborn as sns
+except ImportError:
+    sns = None
 
-import torch
+import backends
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.dist import master_only
 from mmengine.structures import InstanceData, PixelData
 from mmengine.visualization.visualizer import Visualizer
@@ -167,8 +174,8 @@ class DetLocalVisualizer(Visualizer):
         if 'masks' in instances:
             labels = instances.labels
             masks = instances.masks
-            if isinstance(masks, torch.Tensor):
-                masks = masks.numpy()
+            if backends.is_tensor(masks):
+                masks = backends.to_numpy(masks)
             elif isinstance(masks, (PolygonMasks, BitmapMasks)):
                 masks = masks.to_ndarray()
 
@@ -337,8 +344,8 @@ class DetLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         sem_seg_data = sem_seg.sem_seg
-        if isinstance(sem_seg_data, torch.Tensor):
-            sem_seg_data = sem_seg_data.numpy()
+        if backends.is_tensor(sem_seg_data):
+            sem_seg_data = backends.to_numpy(sem_seg_data)
 
         # 0 ~ num_class, the value 0 means background
         ids = np.unique(sem_seg_data)

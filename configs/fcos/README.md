@@ -43,3 +43,29 @@ We propose a fully convolutional one-stage object detector (FCOS) to solve objec
   year={2019}
 }
 ```
+
+## Jittor
+
+The single-process FP32 implementation supports the R50-Caffe, five-level
+FPN and GN head in `fcos_r50-caffe_fpn_gn-head_1x_coco.py`. Run these
+commands from the repository root in the Jittor environment.
+
+```bash
+export GROKDET_BACKEND=jittor
+python -m tools.smoke_backend
+python tools/download_coco128.py
+python train.py configs/fcos/fcos_r50-caffe_fpn_coco128_smoke.py --device cuda
+```
+
+The smoke configuration uses one COCO128 image, a short resize and a low score
+threshold to exercise training, checkpoint saving, NMS and bbox evaluation.
+For COCO training use the standard 1x configuration and COCO directory layout.
+The first run downloads the configured Caffe backbone weights. Test a Jittor
+training checkpoint with the same configuration using
+`python test.py CONFIG CHECKPOINT --device cuda`. Use `--resume-from CHECKPOINT`
+with the training command to restore optimizer and scheduler state.
+
+The input pipeline uses NumPy images and xyxy boxes. Normalization and batch
+padding happen in the detection preprocessor. The Jittor loader currently
+reads samples in the training process. Both backends use the same epoch loop,
+checkpoint hook and COCO bbox evaluator.

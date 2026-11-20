@@ -1,20 +1,24 @@
-"""GrokDet task-specific hooks exposed through an explicit symbol catalog."""
+# Copyright (c) OpenMMLab. All rights reserved.
+"""GrokDet task-specific hooks."""
 
-from .checkloss_hook import CheckInvalidLossHook
-from .mean_teacher_hook import MeanTeacherHook
-from .memory_profiler_hook import MemoryProfilerHook
-from .num_class_check_hook import NumClassCheckHook
-from .pipeline_switch_hook import PipelineSwitchHook
-from .set_epoch_info_hook import SetEpochInfoHook
-from .sync_norm_hook import SyncNormHook
-from .visualization_hook import (DetVisualizationHook,
-                                 GroundingVisualizationHook,
-                                 TrackVisualizationHook)
-from .yolox_mode_switch_hook import YOLOXModeSwitchHook
+from mmengine.utils.package_utils import load_lazy_export
 
-__all__ = [
-    'CheckInvalidLossHook', 'MeanTeacherHook', 'MemoryProfilerHook',
-    'NumClassCheckHook', 'PipelineSwitchHook', 'SetEpochInfoHook',
-    'SyncNormHook', 'YOLOXModeSwitchHook', 'DetVisualizationHook',
-    'TrackVisualizationHook', 'GroundingVisualizationHook'
-]
+_MODULES = {
+    'CheckInvalidLossHook': 'checkloss_hook',
+    'MeanTeacherHook': 'mean_teacher_hook',
+    'MemoryProfilerHook': 'memory_profiler_hook',
+    'NumClassCheckHook': 'num_class_check_hook',
+    'PipelineSwitchHook': 'pipeline_switch_hook',
+    'SetEpochInfoHook': 'set_epoch_info_hook',
+    'SyncNormHook': 'sync_norm_hook',
+    'YOLOXModeSwitchHook': 'yolox_mode_switch_hook',
+    'DetVisualizationHook': 'visualization_hook',
+    'TrackVisualizationHook': 'visualization_hook',
+    'GroundingVisualizationHook': 'visualization_hook',
+}
+
+__all__ = list(_MODULES)
+
+
+def __getattr__(name):
+    return load_lazy_export(name, _MODULES, globals())

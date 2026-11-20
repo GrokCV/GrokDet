@@ -4,11 +4,7 @@ import os
 from datetime import datetime
 from types import SimpleNamespace
 
-from mmengine.dist import is_main_process
-from mmengine.runner.checkpoint import (get_state_dict,
-                                        save_checkpoint as save_mmengine_checkpoint)
-
-from .checkpoint import scheduler_state_dict
+import backends
 
 
 class RuntimeContext:
@@ -77,36 +73,29 @@ class RuntimeContext:
                         by_epoch=True,
                         backend_args=None,
                         **kwargs) -> None:
-        if not is_main_process():
+        if not backends.is_main_process():
             return
 
         os.makedirs(out_dir, exist_ok=True)
         file_path = filename if os.path.isabs(filename) else os.path.join(
             out_dir, filename)
         checkpoint_meta = meta.copy() if meta is not None else {}
-        checkpoint = {
-            'state_dict':
-            get_state_dict(self.model),
-            'optim_wrapper':
-            self.optim_wrapper.state_dict() if save_optimizer else None,
-            'optimizer':
-            self.optim_wrapper.optimizer.state_dict() if save_optimizer else None,
-            'epoch':
-            checkpoint_meta.get('epoch', self.epoch),
-            'iter':
-            checkpoint_meta.get('iter', self.iter),
-            'scheduler':
-            scheduler_state_dict(self.param_schedulers)
-            if save_param_scheduler else None,
-            'meta':
-            checkpoint_meta,
-            'message_hub':
-            self.message_hub.state_dict()
-        }
-        self.hook_manager.call(
-            'before_save_checkpoint', self, checkpoint=checkpoint)
-        save_mmengine_checkpoint(
-            checkpoint,
-            file_path,
+
+        def _before_save(checkpoint):
+            self.hook_manager.call(
+                'before_save_checkpoint', self, checkpoint=checkpoint)
+
+        backends.save_checkpoint(
+            model=self.model,
+            optim_wrapper=self.optim_wrapper,
+            param_schedulers=self.param_schedulers,
+            message_hub=self.message_hub,
+            epoch=checkpoint_meta.get('epoch', self.epoch),
+            iter_num=checkpoint_meta.get('iter', self.iter),
+            meta=checkpoint_meta,
+            file_path=file_path,
+            save_optimizer=save_optimizer,
+            save_param_scheduler=save_param_scheduler,
             file_client_args=file_client_args,
-            backend_args=backend_args)
+            backend_args=backend_args,
+            before_save_callback=_before_save)

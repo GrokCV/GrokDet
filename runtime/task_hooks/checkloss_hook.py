@@ -1,7 +1,8 @@
 # Copyright (c) OpenMMLab. All rights reserved.
+from math import isfinite
 from typing import Optional
 
-import torch
+from backends import tensor_to_float
 
 from mmengine.hooks.hook import Hook
 
@@ -35,5 +36,5 @@ class CheckInvalidLossHook(Hook):
             outputs (dict, Optional): Outputs from model. Defaults to None.
         """
         if self.every_n_train_iters(runner, self.interval):
-            assert torch.isfinite(outputs['loss']), \
-                runner.logger.info('loss become infinite or NaN!')
+            loss = tensor_to_float(outputs['loss'])
+            assert isfinite(loss), f'Loss is not finite: {loss}'

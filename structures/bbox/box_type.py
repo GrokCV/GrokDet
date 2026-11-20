@@ -1,9 +1,13 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from typing import Callable, Optional, Tuple, Type, Union
+from typing import Any, Callable, Optional, Tuple, Type, Union
 
 import numpy as np
-import torch
-from torch import Tensor
+try:
+    import torch
+    from torch import Tensor
+except ImportError:
+    torch = None
+    Tensor = Any
 
 from .base_boxes import BaseBoxes
 

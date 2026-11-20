@@ -3,7 +3,7 @@ import logging
 from abc import ABCMeta, abstractmethod
 from typing import Any, List, Optional, Sequence, Union
 
-from torch import Tensor
+import backends
 
 from mmengine.dist import (broadcast_object_list, collect_results,
                            is_main_process)
@@ -187,7 +187,9 @@ class DumpResults(BaseMetric):
 
 def _to_cpu(data: Any) -> Any:
     """Transfer all tensors and BaseDataElement to cpu."""
-    if isinstance(data, (Tensor, BaseDataElement)):
+    if backends.is_tensor(data):
+        return data.to('cpu') if backends.NAME == 'pytorch' else backends.to_numpy(data)
+    if isinstance(data, BaseDataElement):
         return data.to('cpu')
     elif isinstance(data, list):
         return [_to_cpu(d) for d in data]

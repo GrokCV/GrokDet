@@ -1,6 +1,10 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 
-import torch
+from typing import Any
+try:
+    import torch
+except ImportError:
+    torch = None
 
 from .base_data_element import BaseDataElement
 
@@ -9,7 +13,7 @@ class LabelData(BaseDataElement):
     """Data structure for label-level annotations or predictions."""
 
     @staticmethod
-    def onehot_to_label(onehot: torch.Tensor) -> torch.Tensor:
+    def onehot_to_label(onehot: Any) -> Any:
         """Convert the one-hot input to label.
 
         Args:
@@ -28,7 +32,7 @@ class LabelData(BaseDataElement):
                 'input is not one-hot and can not convert to label')
 
     @staticmethod
-    def label_to_onehot(label: torch.Tensor, num_classes: int) -> torch.Tensor:
+    def label_to_onehot(label: Any, num_classes: int) -> Any:
         """Convert the label-format input to one-hot.
 
         Args:

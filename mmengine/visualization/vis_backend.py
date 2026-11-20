@@ -12,14 +12,24 @@ from typing import Any, Callable, List, Optional, Sequence, Union
 
 import cv2
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+        class nn:
+            Module = object
+    torch = _TorchStub()
 
 from mmengine.config import Config, ConfigDict
 from mmengine.fileio import dump
 from mmengine.logging import MMLogger, print_log
 from mmengine.registry import VISBACKENDS
 from mmengine.utils import digit_version, scandir
-from mmengine.utils.dl_utils import TORCH_VERSION
+try:
+    from mmengine.utils.dl_utils import TORCH_VERSION
+except Exception:
+    TORCH_VERSION = '0.0.0'
 
 SUFFIX_TYPE = Union[Sequence[str], str]
 

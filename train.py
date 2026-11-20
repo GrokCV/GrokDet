@@ -25,15 +25,13 @@ from datetime import datetime
 from math import ceil
 
 import numpy as np
-import torch
 
 # Add project root to path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+import backends
 from mmengine.config import Config
 from mmengine.logging import MMLogger, MessageHub
-from mmengine.runner import load_checkpoint as load_model_checkpoint
-from mmengine.utils.dl_utils import set_multi_processing
 
 from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               build_optimizer_and_wrapper, build_scheduler,
@@ -113,17 +111,7 @@ def setup_runtime_environment(cfg, distributed: bool) -> None:
     env_cfg = to_plain_dict(cfg.get('env_cfg', {}))
     if not isinstance(env_cfg, dict):
         raise TypeError(f'env_cfg must be a dict, but got {type(env_cfg)}')
-
-    mp_cfg = env_cfg.get('mp_cfg', {})
-    if not isinstance(mp_cfg, dict):
-        raise TypeError(f'env_cfg.mp_cfg must be a dict, but got {type(mp_cfg)}')
-
-    set_multi_processing(
-        mp_start_method=mp_cfg.get('mp_start_method', 'fork'),
-        opencv_num_threads=int(mp_cfg.get('opencv_num_threads', 0)),
-        distributed=distributed)
-    torch.backends.cudnn.benchmark = bool(
-        env_cfg.get('cudnn_benchmark', False))
+    backends.setup_runtime_environment(env_cfg, distributed)
 
 
 def setup_randomness(cfg, logger) -> None:
@@ -134,25 +122,12 @@ def setup_randomness(cfg, logger) -> None:
 
     seed = randomness.get('seed', None)
     deterministic = bool(randomness.get('deterministic', False))
-    if seed is None:
-        logger.info('No randomness.seed configured; RNG state is left unchanged.')
-    else:
-        seed = int(seed)
-        random.seed(seed)
-        np.random.seed(seed)
-        torch.manual_seed(seed)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(seed)
-        logger.info(f'Random seed set to {seed}')
-
-    torch.backends.cudnn.deterministic = deterministic
-    if deterministic:
-        logger.info('CUDNN deterministic mode enabled.')
+    backends.set_seed(seed, deterministic, logger=logger)
 
 
 def log_runtime_start(logger, config_path: str, cfg, distributed: bool) -> None:
     logger.info(f'Starting training, config: {config_path}')
-    logger.info(f'Using device: {cfg.device}')
+    logger.info(f'Backend: {backends.NAME}, device: {cfg.device}')
     if distributed:
         logger.info(
             f'Distributed training enabled: rank={os.environ["RANK"]}, '
@@ -182,7 +157,7 @@ def resolve_checkpoint_options(args, cfg):
 def build_runtime_model(cfg, logger, resume_from, distributed: bool):
     logger.info('Building model...')
     model = build_model(cfg.model)
-    model = model.to(cfg.device)
+    model = backends.to_device(model, cfg.device)
 
     if resume_from is None:
         if hasattr(model, 'init_weights'):
@@ -341,7 +316,7 @@ def maybe_resume_or_load(runner,
                          load_strict: bool):
     if resume_from is not None:
         runner.logger.info(f'Resuming training from: {resume_from}')
-        checkpoint = load_model_checkpoint(
+        checkpoint = backends.load_checkpoint(
             runner.model,
             resume_from,
             map_location='cpu',
@@ -377,7 +352,7 @@ def maybe_resume_or_load(runner,
 
     if load_from is not None:
         runner.logger.info(f'Loading pretrained weights from: {load_from}')
-        return load_model_checkpoint(
+        return backends.load_checkpoint(
             runner.model,
             load_from,
             map_location='cpu',
@@ -458,6 +433,4 @@ if __name__ == '__main__':
     try:
         main()
     finally:
-        if (torch.distributed.is_available()
-                and torch.distributed.is_initialized()):
-            torch.distributed.destroy_process_group()
+        backends.destroy_process_group()

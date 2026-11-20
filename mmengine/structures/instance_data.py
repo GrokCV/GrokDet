@@ -4,7 +4,11 @@ from collections.abc import Sized
 from typing import Any, List, Union
 
 import numpy as np
-import torch
+import backends
+try:
+    import torch
+except ImportError:
+    torch = None
 
 from mmengine.device import get_device
 from .base_data_element import BaseDataElement
@@ -12,21 +16,26 @@ from .base_data_element import BaseDataElement
 BoolTypeTensor: Union[Any]
 LongTypeTensor: Union[Any]
 
-if get_device() == 'npu':
-    BoolTypeTensor = Union[torch.BoolTensor, torch.npu.BoolTensor]
-    LongTypeTensor = Union[torch.LongTensor, torch.npu.LongTensor]
-elif get_device() == 'mlu':
-    BoolTypeTensor = Union[torch.BoolTensor, torch.mlu.BoolTensor]
-    LongTypeTensor = Union[torch.LongTensor, torch.mlu.LongTensor]
-elif get_device() == 'musa':
-    BoolTypeTensor = Union[torch.BoolTensor, torch.musa.BoolTensor]
-    LongTypeTensor = Union[torch.LongTensor, torch.musa.LongTensor]
+if torch is None:
+    BoolTypeTensor = np.ndarray
+    LongTypeTensor = np.ndarray
+    IndexType: Union[Any] = Union[str, slice, int, list, np.ndarray]
 else:
-    BoolTypeTensor = Union[torch.BoolTensor, torch.cuda.BoolTensor]
-    LongTypeTensor = Union[torch.LongTensor, torch.cuda.LongTensor]
+    if get_device() == 'npu':
+        BoolTypeTensor = Union[torch.BoolTensor, torch.npu.BoolTensor]
+        LongTypeTensor = Union[torch.LongTensor, torch.npu.LongTensor]
+    elif get_device() == 'mlu':
+        BoolTypeTensor = Union[torch.BoolTensor, torch.mlu.BoolTensor]
+        LongTypeTensor = Union[torch.LongTensor, torch.mlu.LongTensor]
+    elif get_device() == 'musa':
+        BoolTypeTensor = Union[torch.BoolTensor, torch.musa.BoolTensor]
+        LongTypeTensor = Union[torch.LongTensor, torch.musa.LongTensor]
+    else:
+        BoolTypeTensor = Union[torch.BoolTensor, torch.cuda.BoolTensor]
+        LongTypeTensor = Union[torch.LongTensor, torch.cuda.LongTensor]
 
-IndexType: Union[Any] = Union[str, slice, int, list, LongTypeTensor,
-                              BoolTypeTensor, np.ndarray]
+    IndexType: Union[Any] = Union[str, slice, int, list, LongTypeTensor,
+                                  BoolTypeTensor, np.ndarray]
 
 
 # Modified from
@@ -172,10 +181,12 @@ class InstanceData(BaseDataElement):
         Returns:
             :obj:`InstanceData`: Corresponding values.
         """
+        if backends.is_tensor(item) and torch is None:
+            item = backends.to_numpy(item)
         assert isinstance(item, IndexType.__args__)
         if isinstance(item, list):
             item = np.array(item)
-        if isinstance(item, np.ndarray):
+        if isinstance(item, np.ndarray) and torch is not None:
             # The default int type of numpy is platform dependent, int32 for
             # windows and int64 for linux. `torch.Tensor` requires the index
             # should be int64, therefore we simply convert it to int64 here.
@@ -194,7 +205,26 @@ class InstanceData(BaseDataElement):
                 item = slice(item, None, len(self))
 
         new_data = self.__class__(metainfo=self.metainfo)
-        if isinstance(item, torch.Tensor):
+        if torch is None and isinstance(item, np.ndarray):
+            assert item.ndim == 1, 'Only support to get the values along the first dimension.'
+            if item.dtype == np.bool_:
+                assert len(item) == len(self)
+                indexes = np.nonzero(item)[0].tolist()
+            else:
+                indexes = item.tolist()
+            for k, v in self.items():
+                if isinstance(v, np.ndarray):
+                    new_data[k] = v[item]
+                elif backends.is_tensor(v):
+                    new_data[k] = backends.to_numpy(v)[item]
+                elif isinstance(v, (str, list, tuple)):
+                    new_data[k] = type(v)([v[i] for i in indexes])
+                elif hasattr(v, '__getitem__') and hasattr(v, 'cat'):
+                    slice_list = [slice(i, None, len(v)) for i in indexes] if indexes else [slice(None, 0, None)]
+                    new_data[k] = v.cat([v[s] for s in slice_list])
+                else:
+                    raise ValueError(f'Unsupported field type for indexing: {type(v)}')
+        elif torch is not None and isinstance(item, torch.Tensor):
             assert item.dim() == 1, 'Only support to get the' \
                                     ' values along the first dimension.'
             if isinstance(item, BoolTypeTensor.__args__):

@@ -13,6 +13,7 @@ from typing import Callable, List, Optional, Sequence, Union
 
 from torch.optim import Optimizer
 
+from mmengine.optim_factors import constant_factor, milestone_factor
 from mmengine.logging import print_log
 from mmengine.optim.optimizer import BaseOptimWrapper
 # from mmengine.registry import PARAM_SCHEDULERS
@@ -381,16 +382,9 @@ class MultiStepParamScheduler(_ParamScheduler):
                    **kwargs)
 
     def _get_value(self):
-        """Compute value using chainable form of the scheduler."""
-        if self.last_step not in self.milestones:
-            return [
-                group[self.param_name] for group in self.optimizer.param_groups
-            ]
-        return [
-            group[self.param_name] *
-            self.gamma**self.milestones[self.last_step]
-            for group in self.optimizer.param_groups
-        ]
+        multiplier = milestone_factor(self.last_step, self.milestones, self.gamma)
+        return [group[self.param_name] * multiplier
+                for group in self.optimizer.param_groups]
 
 
 # @PARAM_SCHEDULERS.register_module()
@@ -464,24 +458,9 @@ class ConstantParamScheduler(_ParamScheduler):
         return cls(*args, begin=begin, end=end, by_epoch=by_epoch, **kwargs)
 
     def _get_value(self):
-        """Compute value using chainable form of the scheduler."""
-        if self.last_step == 0:
-            return [
-                group[self.param_name] * self.factor
-                for group in self.optimizer.param_groups
-            ]
-
-        if (self.last_step > self.total_iters
-                or (self.last_step != self.total_iters)):
-            return [
-                group[self.param_name] for group in self.optimizer.param_groups
-            ]
-
-        if self.last_step == self.total_iters:
-            return [
-                group[self.param_name] * (1.0 / self.factor)
-                for group in self.optimizer.param_groups
-            ]
+        multiplier = constant_factor(self.last_step, self.total_iters, self.factor)
+        return [group[self.param_name] * multiplier
+                for group in self.optimizer.param_groups]
 
 
 # @PARAM_SCHEDULERS.register_module()

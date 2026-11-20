@@ -4,7 +4,10 @@ from collections import OrderedDict
 from typing import Dict, Optional, Sequence, Union
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmcv.image import imwrite
 from mmengine.dist import is_main_process
 from mmengine.evaluator import BaseMetric

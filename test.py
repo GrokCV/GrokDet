@@ -19,11 +19,10 @@ from datetime import datetime
 from datasets.samplers import TrackImgSampler
 from types import SimpleNamespace
 
-import torch
+import backends
 from mmengine.config import Config, DictAction
 from mmengine.evaluator import BaseMetric, Evaluator
 from mmengine.logging import MMLogger, MessageHub
-from mmengine.runner import load_checkpoint as load_model_checkpoint
 
 from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               build_visualizer, process_eval_batch,
@@ -177,7 +176,7 @@ def build_test_evaluator(cfg, out_file):
 
 def build_test_model(cfg, checkpoint, strict, logger, distributed):
     logger.info('Building model...')
-    model = build_model(cfg.model).to(cfg.device)
+    model = backends.to_device(build_model(cfg.model), cfg.device)
     if checkpoint is None:
         logger.info(
             'No top-level checkpoint supplied; using model init_cfg.')
@@ -188,7 +187,7 @@ def build_test_model(cfg, checkpoint, strict, logger, distributed):
         checkpoint = (osp.abspath(checkpoint)
                       if osp.isfile(checkpoint) else checkpoint)
         logger.info(f'Loading checkpoint: {checkpoint}')
-        loaded_checkpoint = load_model_checkpoint(
+        loaded_checkpoint = backends.load_checkpoint(
             model, checkpoint, map_location='cpu', strict=strict,
             logger=logger)
     if distributed:
@@ -232,7 +231,7 @@ def run_test(runner, evaluator):
     runner.hook_manager.call('before_test', runner)
     runner.hook_manager.call('before_test_epoch', runner)
     try:
-        with torch.inference_mode():
+        with backends.inference_mode():
             for batch_idx, data_batch in enumerate(runner.test_dataloader):
                 runner.iter = batch_idx
                 runner.hook_manager.call(
@@ -306,7 +305,5 @@ if __name__ == '__main__':
     try:
         main()
     finally:
-        if (torch.distributed.is_available()
-                and torch.distributed.is_initialized()):
-            torch.distributed.destroy_process_group()
+        backends.destroy_process_group()
 

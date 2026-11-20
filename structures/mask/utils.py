@@ -1,7 +1,10 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import numpy as np
 import pycocotools.mask as mask_util
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 # from mmengine.utils import slice_list
 
 def slice_list(in_list, lens):

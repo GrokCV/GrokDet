@@ -2,7 +2,10 @@
 from typing import Dict, Optional, Sequence
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.evaluator import BaseMetric
 from mmengine.fileio import get_local_path
 from mmengine.logging import MMLogger

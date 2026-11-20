@@ -3,16 +3,34 @@ import functools
 import pickle
 import warnings
 from collections import OrderedDict
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 import numpy as np
-import torch
-import torch.distributed as dist
-from torch._utils import (_flatten_dense_tensors, _take_tensors,
-                          _unflatten_dense_tensors)
+import backends
+try:
+    import torch
+    import torch.distributed as dist
+    from torch._utils import (_flatten_dense_tensors, _take_tensors,
+                              _unflatten_dense_tensors)
+except ImportError:
+    torch = None
+    class _DistStub:
+        ProcessGroup = Any
+        class ReduceOp:
+            SUM = 0
+        @staticmethod
+        def is_available():
+            return False
+        @staticmethod
+        def is_initialized():
+            return False
+    dist = _DistStub()
+    _flatten_dense_tensors = None
+    _take_tensors = None
+    _unflatten_dense_tensors = None
 
 
-def get_dist_info(group: Optional[dist.ProcessGroup] = None) -> Tuple[int, int]:
+def get_dist_info(group: Optional[Any] = None) -> Tuple[int, int]:
     """获取分布式训练环境的基本信息。
     
     注意：
@@ -25,6 +43,8 @@ def get_dist_info(group: Optional[dist.ProcessGroup] = None) -> Tuple[int, int]:
     Returns:
         tuple[int, int]: 返回包含rank和world_size的元组。
     """
+    if torch is None:
+        return backends.get_dist_info()
     if not (dist.is_available() and dist.is_initialized()):
         return 0, 1
     

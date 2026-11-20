@@ -4,23 +4,22 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Type, Union
 
 import cv2
 import numpy as np
-import torch
+import backends
+try:
+    import torch
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+    torch = _TorchStub()
 
 if TYPE_CHECKING:
     from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 
-def tensor2ndarray(value: Union[np.ndarray, torch.Tensor]) -> np.ndarray:
-    """If the type of value is torch.Tensor, convert the value to np.ndarray.
-
-    Args:
-        value (np.ndarray, torch.Tensor): value.
-
-    Returns:
-        Any: value.
-    """
-    if isinstance(value, torch.Tensor):
-        value = value.detach().cpu().numpy()
+def tensor2ndarray(value: Union[np.ndarray, Any]) -> np.ndarray:
+    """Convert backend tensor/var or ndarray to np.ndarray."""
+    if backends.is_tensor(value):
+        return backends.to_numpy(value)
     return value
 
 

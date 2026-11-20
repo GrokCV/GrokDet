@@ -7,7 +7,7 @@ from collections import OrderedDict
 from typing import Dict, List, Optional, Sequence, Union
 
 import numpy as np
-import torch
+import backends
 from mmengine.evaluator import BaseMetric
 from mmengine.fileio import dump, get_local_path, load
 from mmengine.logging import MMLogger
@@ -355,17 +355,17 @@ class CocoMetric(BaseMetric):
             result = dict()
             pred = data_sample['pred_instances']
             result['img_id'] = data_sample['img_id']
-            result['bboxes'] = pred['bboxes'].cpu().numpy()
-            result['scores'] = pred['scores'].cpu().numpy()
-            result['labels'] = pred['labels'].cpu().numpy()
+            result['bboxes'] = backends.to_numpy(pred['bboxes'])
+            result['scores'] = backends.to_numpy(pred['scores'])
+            result['labels'] = backends.to_numpy(pred['labels'])
             # encode mask to RLE
             if 'masks' in pred:
                 result['masks'] = encode_mask_results(
-                    pred['masks'].detach().cpu().numpy()) if isinstance(
-                        pred['masks'], torch.Tensor) else pred['masks']
+                    backends.to_numpy(pred['masks'])) if backends.is_tensor(
+                        pred['masks']) else pred['masks']
             # some detectors use different scores for bbox and mask
             if 'mask_scores' in pred:
-                result['mask_scores'] = pred['mask_scores'].cpu().numpy()
+                result['mask_scores'] = backends.to_numpy(pred['mask_scores'])
 
             # parse gt
             gt = dict()

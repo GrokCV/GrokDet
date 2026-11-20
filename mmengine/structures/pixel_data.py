@@ -3,7 +3,12 @@ import warnings
 from typing import List, Sequence, Union
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+    torch = _TorchStub()
 
 from .base_data_element import BaseDataElement
 

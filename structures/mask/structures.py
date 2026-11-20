@@ -10,7 +10,10 @@ from .geometric import rescale_size,imresize,impad,imrotate,imflip,imrescale,ims
 import numpy as np
 import pycocotools.mask as maskUtils
 import shapely.geometry as geometry
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 # from mmcv.ops.roi_align import roi_align
 try:
     from mmcv.ops import roi_align

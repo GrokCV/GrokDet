@@ -61,6 +61,23 @@ class Registry:
         yield target
 
 
+class _HookRegistry(Registry):
+    def get(self, key: str):
+        registered = super().get(key)
+        if registered is not None:
+            return registered
+
+        from mmengine import hooks
+
+        scope, _, name = key.rpartition('.')
+        if scope and scope != 'mmengine':
+            return None
+        if name in hooks.__all__ and name != 'Hook':
+            getattr(hooks, name)  # Register the built-in via its decorator.
+            return super().get(name)
+        return None
+
+
 def _resolve_type(obj_type: Any, registry: Optional[Registry]):
     if callable(obj_type):
         return obj_type
@@ -134,7 +151,7 @@ PARAM_SCHEDULERS = Registry('param_scheduler')
 
 RUNNERS = Registry('runner')
 LOOPS = Registry('loop')
-HOOKS = Registry('hook')
+HOOKS = _HookRegistry('hook')
 LOG_PROCESSORS = Registry('log_processor')
 EVALUATOR = Registry('evaluator')
 VISUALIZERS = Registry('visualizer')

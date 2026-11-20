@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from torch.utils.data import Dataset
+from backends import DatasetBase as Dataset
 
 from mmengine.config import Config
 from mmengine.fileio import join_path, list_from_file, load

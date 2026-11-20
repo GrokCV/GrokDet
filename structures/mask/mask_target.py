@@ -1,7 +1,12 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import numpy as np
-import torch
-from torch.nn.modules.utils import _pair
+try:
+    import torch
+    from torch.nn.modules.utils import _pair
+except ImportError:
+    torch = None
+    def _pair(x):
+        return (x, x) if isinstance(x, int) else tuple(x)
 
 
 def mask_target(pos_proposals_list, pos_assigned_gt_inds_list, gt_masks_list,

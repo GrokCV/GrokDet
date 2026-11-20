@@ -3,8 +3,8 @@
 import os
 from typing import Any, Dict
 
+import backends
 from mmengine.evaluator import BaseMetric, Evaluator
-from mmengine.optim import build_optim_wrapper
 from mmengine.visualization import Visualizer
 
 from utils.builder import (build_batch_sampler, build_dataloader,
@@ -79,17 +79,14 @@ def build_visualizer(cfg, work_dir, dataset_meta):
 
 
 def build_optimizer_and_wrapper(model, cfg, logger):
-    """Build MMEngine optim wrapper from config."""
+    """Build backend-specific optim wrapper from config."""
     if not hasattr(cfg, 'optim_wrapper') or cfg.optim_wrapper is None:
         raise ValueError(
             'Config must define optim_wrapper. Legacy optimizer config is not supported.'
         )
 
     optim_wrapper_cfg = to_plain_dict(cfg.optim_wrapper)
-
-    optim_wrapper = build_optim_wrapper(model, optim_wrapper_cfg)
-    logger.info(f'Using {type(optim_wrapper).__name__} for training')
-    return optim_wrapper
+    return backends.build_optim_wrapper(model, optim_wrapper_cfg, logger=logger)
 
 
 def get_scheduler_class(scheduler_type: str):

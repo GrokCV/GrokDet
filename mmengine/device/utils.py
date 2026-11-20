@@ -1,8 +1,11 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os
-from typing import Optional
+from typing import Any, Optional
 
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     import torch_npu  # noqa: F401
@@ -35,7 +38,7 @@ except Exception:
     IS_MUSA_AVAILABLE = False
 
 
-def get_max_cuda_memory(device: Optional[torch.device] = None) -> int:
+def get_max_cuda_memory(device: Optional[Any] = None) -> int:
     """Returns the maximum GPU memory occupied by tensors in megabytes (MB) for
     a given device. By default, this returns the peak allocated memory since
     the beginning of this program.
@@ -50,6 +53,8 @@ def get_max_cuda_memory(device: Optional[torch.device] = None) -> int:
         int: The maximum GPU memory occupied by tensors in megabytes
         for a given device.
     """
+    if torch is None:
+        return 0
     mem = torch.cuda.max_memory_allocated(device=device)
     mem_mb = torch.tensor([int(mem) // (1024 * 1024)],
                           dtype=torch.int,
@@ -60,7 +65,13 @@ def get_max_cuda_memory(device: Optional[torch.device] = None) -> int:
 
 def is_cuda_available() -> bool:
     """Returns True if cuda devices exist."""
-    return torch.cuda.is_available()
+    if torch is not None:
+        return torch.cuda.is_available()
+    try:
+        import jittor as jt
+        return bool(jt.has_cuda)
+    except Exception:
+        return False
 
 
 def is_npu_available() -> bool:
@@ -78,6 +89,8 @@ def is_mps_available() -> bool:
 
     It's specialized for mac m1 chips and require torch version 1.12 or higher.
     """
+    if torch is None:
+        return False
     return hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
 
 
@@ -85,7 +98,7 @@ def is_dipu_available() -> bool:
     return IS_DIPU_AVAILABLE
 
 
-def get_max_musa_memory(device: Optional[torch.device] = None) -> int:
+def get_max_musa_memory(device: Optional[Any] = None) -> int:
     """Returns the maximum GPU memory occupied by tensors in megabytes (MB) for
     a given device. By default, this returns the peak allocated memory since
     the beginning of this program.

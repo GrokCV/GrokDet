@@ -1,0 +1,96 @@
+"""Single-point backend selector for GrokDet.
+
+This module is the only place in the repository that chooses between the
+PyTorch and Jittor backends. All callers import unified primitives from
+``backends`` without scattering ``if/else`` framework branches.
+"""
+
+import importlib.util
+import os
+
+
+def _detect_backend() -> str:
+    env_backend = os.environ.get('GROKDET_BACKEND', '').strip().lower()
+    if env_backend:
+        if env_backend not in ('pytorch', 'jittor'):
+            raise ValueError(
+                f'Unsupported GROKDET_BACKEND="{env_backend}". '
+                'Expected "pytorch" or "jittor".')
+        return env_backend
+
+    has_torch = importlib.util.find_spec('torch') is not None
+    has_jittor = importlib.util.find_spec('jittor') is not None
+
+    if has_torch:
+        return 'pytorch'
+    if has_jittor:
+        return 'jittor'
+
+    raise ImportError(
+        'Neither PyTorch ("torch") nor Jittor ("jittor") is installed in the '
+        'current Python environment.')
+
+
+BACKEND = _detect_backend()
+
+if BACKEND == 'jittor':
+    from . import jittor_backend as backend
+else:
+    from . import pytorch_backend as backend
+
+NAME = backend.NAME
+DatasetBase = backend.DatasetBase
+SamplerBase = backend.SamplerBase
+BatchSamplerBase = backend.BatchSamplerBase
+Sequential = backend.Sequential
+
+is_tensor = backend.is_tensor
+is_module = backend.is_module
+to_tensor = backend.to_tensor
+to_numpy = backend.to_numpy
+tensor_to_float = backend.tensor_to_float
+make_sampler_generator = backend.make_sampler_generator
+randperm = backend.randperm
+
+no_grad = backend.no_grad
+inference_mode = backend.inference_mode
+to_device = backend.to_device
+resolve_device = backend.resolve_device
+set_seed = backend.set_seed
+setup_runtime_environment = backend.setup_runtime_environment
+
+get_catalog_modules = backend.get_catalog_modules
+default_collate = backend.default_collate
+build_dataloader = backend.build_dataloader
+build_optim_wrapper = backend.build_optim_wrapper
+
+save_checkpoint = backend.save_checkpoint
+load_checkpoint = backend.load_checkpoint
+
+init_distributed = backend.init_distributed
+get_dist_info = backend.get_dist_info
+get_rank = backend.get_rank
+get_world_size = backend.get_world_size
+is_main_process = backend.is_main_process
+barrier = backend.barrier
+sync_string_from_rank0 = backend.sync_string_from_rank0
+broadcast_object_list = backend.broadcast_object_list
+collect_results = backend.collect_results
+wrap_model_for_distributed_training = backend.wrap_model_for_distributed_training
+destroy_process_group = backend.destroy_process_group
+
+register_hook_helpers = backend.register_hook_helpers
+
+__all__ = [
+    'BACKEND', 'NAME', 'backend',
+    'DatasetBase', 'SamplerBase', 'BatchSamplerBase', 'Sequential',
+    'is_tensor', 'is_module', 'to_tensor', 'to_numpy', 'tensor_to_float',
+    'randperm', 'no_grad', 'inference_mode', 'to_device', 'resolve_device',
+    'set_seed', 'setup_runtime_environment', 'get_catalog_modules',
+    'default_collate', 'build_dataloader', 'build_optim_wrapper',
+    'save_checkpoint', 'load_checkpoint', 'init_distributed', 'get_dist_info',
+    'get_rank', 'get_world_size', 'is_main_process', 'barrier',
+    'sync_string_from_rank0', 'broadcast_object_list', 'collect_results',
+    'wrap_model_for_distributed_training', 'destroy_process_group',
+    'register_hook_helpers',
+]
