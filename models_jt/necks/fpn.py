@@ -13,6 +13,7 @@ class FPN(nn.Module):
                  end_level: int = -1,
                  add_extra_convs=False,
                  relu_before_extra_convs: bool = False,
+                 upsample_cfg=None,
                  **kwargs) -> None:
         super().__init__()
         self.in_channels = list(in_channels)
@@ -29,6 +30,7 @@ class FPN(nn.Module):
         else:
             self.add_extra_convs = add_extra_convs
         self.relu_before_extra_convs = bool(relu_before_extra_convs)
+        self.upsample_cfg = dict(upsample_cfg or {'mode': 'nearest'})
 
         self.lateral_convs = nn.ModuleList()
         self.fpn_convs = nn.ModuleList()
@@ -64,8 +66,10 @@ class FPN(nn.Module):
 
         used_backbone_levels = len(laterals)
         for i in range(used_backbone_levels - 1, 0, -1):
-            laterals[i - 1] = laterals[i - 1] + nn.interpolate(
-                laterals[i], size=laterals[i - 1].shape[2:], mode='nearest')
+            options = self.upsample_cfg.copy()
+            if 'scale_factor' not in options:
+                options['size'] = laterals[i - 1].shape[2:]
+            laterals[i - 1] = laterals[i - 1] + nn.interpolate(laterals[i], **options)
 
         outs = [
             self.fpn_convs[i](laterals[i])
