@@ -29,3 +29,35 @@ When only Jittor is installed, GrokDet automatically selects the `jittor` backen
 export GROKDET_BACKEND=jittor
 python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda
 ```
+
+### Train and resume a COCO detector
+
+The single-GPU FP32 training entry supports the R50-FPN Faster R-CNN and
+RetinaNet, Caffe R50-FPN FCOS, four-scale R50 DINO and Swin-T COCO Grounding
+DINO configurations listed in [the experiments](experients/README.md).
+Place `train2017/`, `val2017/` and their `annotations/instances_*.json`
+under the config's COCO data root. Grounding DINO also needs the uncased BERT
+vocabulary. Set `GROKDET_BERT_VOCAB` to the local `vocab.txt`. Its COCO
+fine-tuning config loads the OpenMMLab Swin-T pretraining checkpoint.
+
+For example, start FCOS with the release weights, then resume from the first
+epoch using the path printed by the checkpoint hook:
+
+```bash
+export GROKDET_BACKEND=jittor
+python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda \
+  --load-from /data/weights/fcos_r50_caffe_fpn_gn-head_1x_coco-821213aa.pth
+python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda \
+  --resume-from /path/to/run/epoch_1.pth
+```
+
+GrokDet saves the model, optimizer, learning-rate scheduler, training counters
+and data-augmentation RNG state in its native Jittor checkpoint.
+
+### Evaluate official COCO detector checkpoints
+
+See [the inference experiments](experients/README.md) for the supported Faster R-CNN,
+RetinaNet, FCOS, DINO and Grounding DINO releases, COCO val2017 data layout,
+and the command to produce the six bbox AP metrics. The runner selects the
+Jittor backend and loads the published detector weights on the CPU before
+running inference on CUDA.

@@ -1,0 +1,8 @@
+/runs/
+/outputs/
+/COCO_train448.md
+/COCO_val2017.md
+/coco_val2017_results.json
+/dino_validation.json
+/grounding_validation.json
+/training_448_results.json

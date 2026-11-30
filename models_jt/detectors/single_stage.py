@@ -26,12 +26,6 @@ class SingleStageDetector(JtBaseModel):
             feats = self.neck(feats)
         return feats
 
-    def train(self):
-        super().train()
-        if hasattr(self.backbone, 'freeze'):
-            self.backbone.freeze()
-        return self
-
     def forward(self, inputs, data_samples=None, mode: str = 'tensor'):
         feats = self.extract_feat(inputs)
         levels = self.bbox_head(feats)
