@@ -43,6 +43,7 @@ class ResNet(nn.Module):
         self.out_indices = tuple(out_indices)
         self.frozen_stages = int(frozen_stages)
         self.norm_eval = bool(norm_eval)
+        self.norm_requires_grad = (norm_cfg or {}).get('requires_grad', True)
         self.style = style
         self.init_cfg = init_cfg
 
@@ -58,10 +59,15 @@ class ResNet(nn.Module):
         self.freeze()
 
     def freeze(self) -> None:
-        if self.norm_eval:
-            for mod in self.net.modules():
-                if isinstance(mod, nn.BatchNorm):
-                    mod.eval()
+        for mod in self.net.modules():
+            if isinstance(mod, nn.BatchNorm):
+                if self.norm_eval:
+                    # Jittor eval() also stops affine gradients; PyTorch
+                    # norm_eval only freezes running mean and variance.
+                    mod.is_train = False
+                if not self.norm_requires_grad:
+                    mod.weight.stop_grad()
+                    mod.bias.stop_grad()
         if self.frozen_stages >= 0:
             self.net.conv1.eval()
             self.net.bn1.eval()

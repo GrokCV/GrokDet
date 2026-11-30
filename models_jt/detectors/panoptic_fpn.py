@@ -2,6 +2,7 @@
 
 from ..seg_heads import HeuristicFusionHead, PanopticFPNHead
 from .mask_rcnn import MaskRCNN
+from ..losses.segmentation_training import two_stage_loss, semantic_loss
 
 
 class PanopticFPN(MaskRCNN):
@@ -17,9 +18,15 @@ class PanopticFPN(MaskRCNN):
             **{key: val for key, val in panoptic_fusion_head.items() if key != 'type'})
 
     def forward(self, inputs, data_samples=None, mode='tensor'):
-        if mode not in ('tensor', 'predict'):
-            raise NotImplementedError('Jittor Panoptic FPN currently supports inference only')
+        if mode not in ('tensor', 'predict', 'loss'):
+            raise ValueError(f'Unknown mode {mode}')
         features = self.extract_feat(inputs)
+        if mode == 'loss':
+            if self.train_cfg is None:
+                raise ValueError('Panoptic FPN training requires model.train_cfg')
+            losses = two_stage_loss(self, features, data_samples)
+            losses['loss_seg'] = semantic_loss(self.semantic_head, features, data_samples)
+            return losses
         if mode == 'tensor':
             return self.rpn_head(features), self.semantic_head(features)
         instances = self.predict_instances(features, data_samples)

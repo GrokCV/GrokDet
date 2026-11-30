@@ -7,6 +7,7 @@ from mmengine.structures import InstanceData
 from utils.builder import build_head
 
 from .single_stage import SingleStageDetector
+from ..losses.segmentation_training import yolact_loss
 
 
 class YOLACT(SingleStageDetector):
@@ -17,14 +18,19 @@ class YOLACT(SingleStageDetector):
         super().__init__(backbone=backbone, neck=neck, bbox_head=bbox_head,
                          test_cfg=test_cfg, data_preprocessor=data_preprocessor)
         self.mask_head = build_head(mask_head)
+        self.train_cfg = train_cfg
 
     def forward(self, inputs, data_samples=None, mode='tensor'):
-        if mode not in ('predict', 'tensor'):
-            raise NotImplementedError('Jittor YOLACT currently supports inference only')
+        if mode not in ('predict', 'tensor', 'loss'):
+            raise ValueError(f'Unknown mode {mode}')
+        if mode == 'loss' and self.train_cfg is None:
+            raise ValueError('YOLACT training requires model.train_cfg')
 
         features = self.extract_feat(inputs)
         levels = self.bbox_head(features)
         prototypes = self.mask_head(features[0])
+        if mode == 'loss':
+            return yolact_loss(self, features, levels, prototypes, data_samples)
         if mode == 'tensor':
             return levels, prototypes
 

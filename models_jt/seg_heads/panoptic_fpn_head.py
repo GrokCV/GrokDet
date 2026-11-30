@@ -40,6 +40,10 @@ class PanopticFPNHead(nn.Module):
                  inner_channels, start_level, end_level, norm_cfg,
                  conv_cfg=None, loss_seg=None):
         super().__init__()
+        self.num_things_classes = num_things_classes
+        self.num_stuff_classes = num_stuff_classes
+        self.ignore_index = (loss_seg or {}).get('ignore_index', 255)
+        self.loss_seg_weight = (loss_seg or {}).get('loss_weight', 0.5)
         self.start_level = start_level
         self.conv_upsample_layers = nn.ModuleList([
             ConvUpsample(level, in_channels, inner_channels, norm_cfg['num_groups'])

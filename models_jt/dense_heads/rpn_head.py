@@ -11,6 +11,7 @@ class RPNHead(nn.Module):
     def __init__(self, in_channels, feat_channels, anchor_generator, bbox_coder,
                  loss_bbox=None, loss_cls=None):
         super().__init__()
+        self.loss_bbox_cfg = loss_bbox or dict(type='L1Loss', loss_weight=1.0)
         self.ratios = anchor_generator['ratios']
         self.scales = anchor_generator['scales']
         self.strides = anchor_generator['strides']

@@ -23,6 +23,7 @@ class Shared2FCBBoxHead(nn.Module):
     def __init__(self, in_channels, fc_out_channels, roi_feat_size, num_classes,
                  bbox_coder, reg_class_agnostic, loss_bbox=None, loss_cls=None):
         super().__init__()
+        self.loss_bbox_cfg = loss_bbox or dict(type='L1Loss', loss_weight=1.0)
         self.num_classes = num_classes
         self.class_agnostic = reg_class_agnostic
         self.means = bbox_coder['target_means']

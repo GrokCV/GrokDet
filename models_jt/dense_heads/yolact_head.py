@@ -54,6 +54,7 @@ class YOLACTHead(nn.Module):
                  num_protos, anchor_generator, bbox_coder, loss_cls=None,
                  loss_bbox=None, use_ohem=None):
         super().__init__()
+        self.loss_bbox_cfg = loss_bbox or dict(type='SmoothL1Loss', beta=1.0, loss_weight=1.5)
         self.cls_channels = num_classes + 1
         self.num_protos = num_protos
         self.ratios = anchor_generator['ratios']

@@ -33,6 +33,8 @@ class YOLACTProtonet(nn.Module):
         super().__init__()
         if len(proto_channels) != len(proto_kernel_sizes) or proto_channels[-1] != num_protos:
             raise ValueError('Prototype layers must end with num_protos channels')
+        self.max_masks_to_train = int(max_masks_to_train or 100)
+        self.loss_mask_weight = float(loss_mask_weight or 6.125)
         self.segm_branch = (SegmentationModule(in_channels, num_classes)
                             if with_seg_branch else None)
         layers = []

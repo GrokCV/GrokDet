@@ -1,6 +1,7 @@
 import jittor as jt
 from jittor import nn
 import numpy as np
+from mmengine.structures import PixelData
 
 
 class BaseDataPreprocessor(nn.Module):
@@ -24,7 +25,8 @@ class DetDataPreprocessor(nn.Module):
                  mean=None,
                  std=None,
                  pad_size_divisor: int = 1,
-                 bgr_to_rgb: bool = False):
+                 bgr_to_rgb: bool = False,
+                 pad_mask=False, mask_pad_value=0, pad_seg=False, seg_pad_value=255):
         super().__init__()
         self.mean = (np.asarray(mean, np.float32)[:, None, None]
                      if mean is not None else None)
@@ -32,6 +34,10 @@ class DetDataPreprocessor(nn.Module):
                     if std is not None else None)
         self.divisor = max(1, int(pad_size_divisor))
         self.reverse = bool(bgr_to_rgb)
+        self.pad_mask = bool(pad_mask)
+        self.mask_pad_value = mask_pad_value
+        self.pad_seg = bool(pad_seg)
+        self.seg_pad_value = seg_pad_value
 
     def execute(self, data, training=False):
         images = data['inputs']
@@ -55,5 +61,16 @@ class DetDataPreprocessor(nn.Module):
             if self.std is not None:
                 arr = arr / self.std
             dest[:, :im.shape[1], :im.shape[2]] = arr
-            sample.set_metainfo(dict(batch_input_shape=(h, w)))
+            pad_shape = tuple(int((size + self.divisor - 1) // self.divisor * self.divisor)
+                              for size in im.shape[1:])
+            sample.set_metainfo(dict(batch_input_shape=(h, w), pad_shape=pad_shape))
+            if training and self.pad_mask and 'masks' in sample.gt_instances:
+                sample.gt_instances.masks = sample.gt_instances.masks.pad(
+                    (h, w), pad_val=self.mask_pad_value)
+            if training and self.pad_seg and 'gt_sem_seg' in sample:
+                segmentation = sample.gt_sem_seg.sem_seg
+                padded = np.full((1, h, w), self.seg_pad_value, dtype=segmentation.dtype)
+                padded[:, :segmentation.shape[1], :segmentation.shape[2]] = segmentation
+                sample.gt_sem_seg = PixelData(sem_seg=padded,
+                                              metainfo=sample.gt_sem_seg.metainfo)
         return dict(inputs=jt.array(batch), data_samples=samples)
