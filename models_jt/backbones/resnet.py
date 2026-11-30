@@ -10,6 +10,8 @@ _RESNET_BUILDERS = {
 }
 
 _OPENMMLAB_URLS = {
+    'torchvision://resnet50':
+        'https://download.pytorch.org/models/resnet50-0676ba61.pth',
     'open-mmlab://detectron/resnet50_caffe':
         'https://download.openmmlab.com/pretrain/third_party/resnet50_caffe-788b5fa3.pth',
     'open-mmlab://detectron/resnet101_caffe':
@@ -43,6 +45,7 @@ class ResNet(nn.Module):
         self.out_indices = tuple(out_indices)
         self.frozen_stages = int(frozen_stages)
         self.norm_eval = bool(norm_eval)
+        self.norm_requires_grad = (norm_cfg or {}).get('requires_grad', True)
         self.style = style
         self.init_cfg = init_cfg
 
@@ -58,10 +61,15 @@ class ResNet(nn.Module):
         self.freeze()
 
     def freeze(self) -> None:
-        if self.norm_eval:
-            for mod in self.net.modules():
-                if isinstance(mod, nn.BatchNorm):
-                    mod.eval()
+        for mod in self.net.modules():
+            if isinstance(mod, nn.BatchNorm):
+                # Module.eval() also freezes affine parameters in Jittor.
+                # MMDetection controls running statistics and affine gradients separately.
+                if self.norm_eval:
+                    mod.is_train = False
+                if not self.norm_requires_grad:
+                    mod.weight.stop_grad()
+                    mod.bias.stop_grad()
         if self.frozen_stages >= 0:
             self.net.conv1.eval()
             self.net.bn1.eval()
@@ -88,8 +96,7 @@ class ResNet(nn.Module):
             self.net.load_parameters(pretrained.state_dict())
             return
 
-        path = _OPENMMLAB_URLS.get(checkpoint, checkpoint)
-        weights = jt.load(path)
+        weights = jt.load(_OPENMMLAB_URLS.get(checkpoint, checkpoint))
         weights = weights.get('state_dict', weights)
         expected = self.net.state_dict()
         for name, param in expected.items():

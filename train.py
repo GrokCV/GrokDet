@@ -137,7 +137,8 @@ def log_runtime_start(logger, config_path: str, cfg, distributed: bool) -> None:
 
 def resolve_checkpoint_options(args, cfg):
     resume_from = args.resume_from or cfg.get('resume_from', None)
-    load_from = args.load_from or cfg.get('load_from', None)
+    # A user-selected resume checkpoint supersedes the config's initial weights.
+    load_from = args.load_from or (None if args.resume_from else cfg.get('load_from', None))
     if bool(cfg.get('resume', False)) and resume_from is None:
         raise NotImplementedError(
             'cfg.resume=True auto-resume is not supported by this runtime. '
@@ -154,12 +155,12 @@ def resolve_checkpoint_options(args, cfg):
     return resume_from, load_from, resume_strict, load_strict
 
 
-def build_runtime_model(cfg, logger, resume_from, distributed: bool):
+def build_runtime_model(cfg, logger, resume_from, distributed: bool, *, full_weight_load=False):
     logger.info('Building model...')
     model = build_model(cfg.model)
     model = backends.to_device(model, cfg.device)
 
-    if resume_from is None:
+    if resume_from is None and not full_weight_load:
         if hasattr(model, 'init_weights'):
             logger.info('Initializing model weights...')
             model.init_weights()
@@ -338,6 +339,9 @@ def maybe_resume_or_load(runner,
             raise KeyError(
                 f'Resume checkpoint {resume_from} is missing message_hub state.')
         runner.message_hub.load_state_dict(checkpoint['message_hub'])
+        if 'data_rng_state' in checkpoint:
+            random.setstate(checkpoint['data_rng_state']['python'])
+            np.random.set_state(checkpoint['data_rng_state']['numpy'])
 
         if 'epoch' not in checkpoint or 'iter' not in checkpoint:
             raise KeyError(
@@ -403,7 +407,9 @@ def main():
         resolve_checkpoint_options(args, cfg))
 
     train_loop_cfg = resolve_train_loop_cfg(cfg)
-    model = build_runtime_model(cfg, logger, resume_from, distributed)
+    model = build_runtime_model(
+        cfg, logger, resume_from, distributed,
+        full_weight_load=(backends.NAME == 'jittor' and load_from is not None and load_strict))
     train_dataset, val_dataset, train_dataloader, val_dataloader = (
         build_data_loaders(cfg, train_loop_cfg['type'], logger))
 
