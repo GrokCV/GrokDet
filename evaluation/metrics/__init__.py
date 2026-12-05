@@ -24,6 +24,7 @@ _MODULES = {
     'RefExpMetric': 'refexp_metric',
     'RefSegMetric': 'refseg_metric',
     'SemSegMetric': 'semseg_metric',
+    'SegmentationSmokeMetric': 'segmentation_smoke_metric',
     'VOCMetric': 'voc_metric',
     'YouTubeVISMetric': 'youtube_vis_metric',
     'gRefCOCOMetric': 'grefcoco_metric',

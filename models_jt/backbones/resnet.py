@@ -63,9 +63,9 @@ class ResNet(nn.Module):
     def freeze(self) -> None:
         for mod in self.net.modules():
             if isinstance(mod, nn.BatchNorm):
-                # Module.eval() also freezes affine parameters in Jittor.
-                # MMDetection controls running statistics and affine gradients separately.
                 if self.norm_eval:
+                    # Jittor eval() also stops affine gradients; PyTorch
+                    # norm_eval only freezes running mean and variance.
                     mod.is_train = False
                 if not self.norm_requires_grad:
                     mod.weight.stop_grad()

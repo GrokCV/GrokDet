@@ -1,14 +1,53 @@
-"""Detection transforms operating on NumPy xyxy boxes until preprocessing."""
+"""Detection and segmentation transforms using NumPy boxes until preprocessing."""
 import numpy as np
-from mmcv.image import imresize
-from mmcv.transforms import BaseTransform, LoadImageFromFile, RandomFlip, Resize
+
 from datasets.transforms.formatting import PackDetInputs
 from datasets.transforms.loading import LoadAnnotations as DetectionAnnotations
+from datasets.transforms.loading import LoadPanopticAnnotations as PanopticAnnotations
+from mmcv.image import imresize
+from mmcv.transforms import BaseTransform, LoadImageFromFile
+from mmcv.transforms import RandomFlip as MMCVRandomFlip, Resize as MMCVResize
 
 
 class LoadAnnotations(DetectionAnnotations):
     def __init__(self, **kwargs):
         super().__init__(box_type=None, **kwargs)
+
+
+class LoadPanopticAnnotations(PanopticAnnotations):
+    def __init__(self, **kwargs):
+        super().__init__(box_type=None, **kwargs)
+
+
+class Resize(MMCVResize):
+    def _resize_bboxes(self, results):
+        if results.get('gt_bboxes') is not None:
+            boxes = results['gt_bboxes']
+            scale = np.tile(np.asarray(results['scale_factor'], dtype=boxes.dtype), 2)
+            boxes = boxes * scale
+            if self.clip_object_border:
+                boxes[:, 0::2] = np.clip(boxes[:, 0::2], 0, results['img_shape'][1])
+                boxes[:, 1::2] = np.clip(boxes[:, 1::2], 0, results['img_shape'][0])
+            results['gt_bboxes'] = boxes
+
+    def _resize_seg(self, results):
+        if results.get('gt_seg_map') is not None:
+            results['gt_seg_map'] = imresize(
+                results['gt_seg_map'], results['img_shape'][::-1],
+                interpolation='nearest', backend=self.backend)
+
+    def transform(self, results):
+        results = super().transform(results)
+        if results.get('gt_masks') is not None:
+            results['gt_masks'] = results['gt_masks'].resize(results['img_shape'])
+        return results
+
+
+class RandomFlip(MMCVRandomFlip):
+    def _flip(self, results):
+        super()._flip(results)
+        if results.get('gt_masks') is not None:
+            results['gt_masks'] = results['gt_masks'].flip(results['flip_direction'])
 
 
 class RandomCrop(BaseTransform):
@@ -33,7 +72,8 @@ class RandomCrop(BaseTransform):
             h, w = min(height, second), min(width, first)
         y = np.random.randint(height - h + 1)
         x = np.random.randint(width - w + 1)
-        if 'gt_bboxes' in results:
+        masks = results.get('gt_masks')
+        if results.get('gt_bboxes') is not None:
             boxes = results['gt_bboxes'].copy()
             boxes[:, ::2] = np.clip(boxes[:, ::2] - x, 0, w)
             boxes[:, 1::2] = np.clip(boxes[:, 1::2] - y, 0, h)
@@ -42,14 +82,15 @@ class RandomCrop(BaseTransform):
                 return None
             results['gt_bboxes'] = boxes[keep]
             for key in ('gt_bboxes_labels', 'gt_ignore_flags', 'gt_instances_ids'):
-                if key in results:
+                if results.get(key) is not None:
                     results[key] = results[key][keep]
-            if 'gt_masks' in results:
-                results['gt_masks'] = results['gt_masks'][np.flatnonzero(keep)].crop(
-                    np.array([x, y, x + w, y + h]))
+            if masks is not None:
+                masks = masks[np.flatnonzero(keep)]
+        if masks is not None:
+            results['gt_masks'] = masks.crop(np.array([x, y, x + w, y + h]))
         results['img'] = results['img'][y:y + h, x:x + w]
         results['img_shape'] = (h, w)
-        if 'gt_seg_map' in results:
+        if results.get('gt_seg_map') is not None:
             results['gt_seg_map'] = results['gt_seg_map'][y:y + h, x:x + w]
         transform = np.array([[1, 0, -x], [0, 1, -y], [0, 0, 1]], dtype=np.float32)
         previous = results.get('homography_matrix')
@@ -74,4 +115,5 @@ class FixScaleResize(Resize):
 
 
 __all__ = ['LoadImageFromFile', 'LoadAnnotations', 'Resize', 'RandomFlip',
-           'PackDetInputs', 'FixScaleResize', 'RandomCrop']
+           'PackDetInputs', 'LoadPanopticAnnotations', 'FixScaleResize',
+           'RandomCrop']
