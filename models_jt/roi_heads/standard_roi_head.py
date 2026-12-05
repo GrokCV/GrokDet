@@ -1,4 +1,4 @@
-"""The two-stage box and instance mask inference path."""
+"""Standard two-stage RoI head supporting Faster R-CNN and Mask R-CNN."""
 
 import jittor as jt
 import numpy as np
@@ -6,7 +6,7 @@ from jittor import nn
 from mmengine.structures import InstanceData
 
 from ..ops import batched_nms
-from ..ops.boxes import decode_boxes
+from ..ops.boxes import cfg_get, decode_boxes
 from .roi_align import SingleRoIExtractor
 
 
@@ -21,18 +21,28 @@ class ConvRelu(nn.Module):
 
 class Shared2FCBBoxHead(nn.Module):
     def __init__(self, in_channels, fc_out_channels, roi_feat_size, num_classes,
-                 bbox_coder, reg_class_agnostic, loss_bbox=None, loss_cls=None):
+                 bbox_coder, reg_class_agnostic=False, loss_bbox=None,
+                 loss_cls=None, **kwargs):
         super().__init__()
+        self.loss_cls_cfg = loss_cls or dict(type='CrossEntropyLoss', use_sigmoid=False, loss_weight=1.0)
         self.loss_bbox_cfg = loss_bbox or dict(type='L1Loss', loss_weight=1.0)
-        self.num_classes = num_classes
-        self.class_agnostic = reg_class_agnostic
-        self.means = bbox_coder['target_means']
-        self.stds = bbox_coder['target_stds']
+        self.num_classes = int(num_classes)
+        self.class_agnostic = bool(reg_class_agnostic)
+        self.means = list(bbox_coder['target_means'])
+        self.stds = list(bbox_coder['target_stds'])
         self.shared_fcs = nn.ModuleList([
             nn.Linear(in_channels * roi_feat_size ** 2, fc_out_channels),
             nn.Linear(fc_out_channels, fc_out_channels)])
-        self.fc_cls = nn.Linear(fc_out_channels, num_classes + 1)
-        self.fc_reg = nn.Linear(fc_out_channels, 4 if reg_class_agnostic else 4 * num_classes)
+        self.fc_cls = nn.Linear(fc_out_channels, self.num_classes + 1)
+        self.fc_reg = nn.Linear(fc_out_channels, 4 if self.class_agnostic else 4 * self.num_classes)
+
+    def init_weights(self) -> None:
+        for fc in self.shared_fcs:
+            jt.init.xavier_uniform_(fc.weight)
+            jt.init.constant_(fc.bias, 0.0)
+        for fc, std in ((self.fc_cls, 0.01), (self.fc_reg, 0.001)):
+            jt.init.gauss_(fc.weight, std=std)
+            jt.init.constant_(fc.bias, 0.0)
 
     def execute(self, roi_features):
         feature = roi_features.flatten(1)
@@ -41,9 +51,15 @@ class Shared2FCBBoxHead(nn.Module):
         return self.fc_cls(feature), self.fc_reg(feature)
 
     def predict(self, roi_features, proposals, image_shape, cfg):
+        score_thr = float(cfg_get(cfg, 'score_thr', 0.05))
+        max_per_img = int(cfg_get(cfg, 'max_per_img', 100))
+        nms_cfg = cfg_get(cfg, 'nms', {})
+        iou_threshold = float(cfg_get(nms_cfg, 'iou_threshold', 0.5))
+        class_agnostic_nms = bool(cfg_get(nms_cfg, 'class_agnostic', False))
+
         logits, deltas = self(roi_features)
         scores = nn.softmax(logits, dim=1)[:, :-1]
-        candidates = jt.where((scores > cfg.score_thr).reshape(-1))[0]
+        candidates = jt.where((scores > score_thr).reshape(-1))[0]
         proposal_index = candidates // self.num_classes
         labels = candidates % self.num_classes
         if not candidates.numel():
@@ -56,21 +72,27 @@ class Shared2FCBBoxHead(nn.Module):
         boxes = decode_boxes(proposals[proposal_index], matched_deltas,
                              self.means, self.stds, image_shape)
         confidences = scores.reshape(-1)[candidates]
-        groups = jt.zeros_like(labels) if cfg.nms.get('class_agnostic', False) else labels
-        keep = batched_nms(boxes, confidences, groups, cfg.nms.iou_threshold,
-                           cfg.max_per_img)
+        groups = jt.zeros_like(labels) if class_agnostic_nms else labels
+        keep = batched_nms(boxes, confidences, groups, iou_threshold, max_per_img)
         return boxes[keep], confidences[keep], labels[keep]
 
 
 class FCNMaskHead(nn.Module):
     def __init__(self, in_channels, conv_out_channels, num_classes, num_convs,
-                 loss_mask=None):
+                 loss_mask=None, **kwargs):
         super().__init__()
         self.convs = nn.ModuleList([
             ConvRelu(in_channels if i == 0 else conv_out_channels, conv_out_channels)
             for i in range(num_convs)])
         self.upsample = nn.ConvTranspose(conv_out_channels, conv_out_channels, 2, stride=2)
         self.conv_logits = nn.Conv(conv_out_channels, num_classes, 1)
+
+    def init_weights(self) -> None:
+        for layer in (*self.convs, self.upsample, self.conv_logits):
+            conv = layer.conv if isinstance(layer, ConvRelu) else layer
+            jt.init.kaiming_normal_(conv.weight, mode='fan_out', nonlinearity='relu')
+            if conv.bias is not None:
+                jt.init.constant_(conv.bias, 0.0)
 
     def execute(self, roi_features):
         for layer in self.convs:
@@ -105,15 +127,34 @@ def _without_type(config):
 
 
 class StandardRoIHead(nn.Module):
-    def __init__(self, bbox_roi_extractor, bbox_head, mask_roi_extractor, mask_head):
+    """Standard RoIHead supporting box-only (Faster R-CNN) and box+mask (Mask R-CNN)."""
+
+    def __init__(self, bbox_roi_extractor, bbox_head, mask_roi_extractor=None,
+                 mask_head=None, **kwargs):
         super().__init__()
         self.bbox_roi_extractor = SingleRoIExtractor(**_without_type(bbox_roi_extractor))
         self.bbox_head = Shared2FCBBoxHead(**_without_type(bbox_head))
-        self.mask_roi_extractor = SingleRoIExtractor(**_without_type(mask_roi_extractor))
-        self.mask_head = FCNMaskHead(**_without_type(mask_head))
+        self.mask_roi_extractor = (
+            SingleRoIExtractor(**_without_type(mask_roi_extractor))
+            if mask_roi_extractor is not None else None)
+        self.mask_head = (
+            FCNMaskHead(**_without_type(mask_head))
+            if mask_head is not None else None)
+
+    @property
+    def with_mask(self) -> bool:
+        return self.mask_head is not None and self.mask_roi_extractor is not None
+
+    def init_weights(self) -> None:
+        self.bbox_head.init_weights()
+        if self.mask_head is not None:
+            self.mask_head.init_weights()
 
     def predict(self, features, proposals, sample, image_index, cfg):
-        scale = jt.array(np.tile(sample.scale_factor, 2)).float32()
+        scale_np = np.asarray(sample.scale_factor, dtype=np.float32).reshape(-1)
+        if scale_np.size == 2:
+            scale_np = np.tile(scale_np, 2)
+        scale = jt.array(scale_np).float32()
         if proposals.shape[0]:
             roi_features = self.bbox_roi_extractor(features, proposals, image_index)
             boxes, scores, labels = self.bbox_head.predict(
@@ -121,12 +162,18 @@ class StandardRoIHead(nn.Module):
         else:
             boxes, scores, labels = proposals, jt.zeros((0,)), jt.zeros((0,), dtype='int32')
         original_boxes = boxes / scale
-        if boxes.shape[0]:
-            roi_features = self.mask_roi_extractor(features, boxes, image_index)
-            masks = self.mask_head.paste(roi_features, labels, original_boxes,
-                                         sample.ori_shape, cfg.mask_thr_binary).numpy()
-        else:
-            dtype = bool if cfg.mask_thr_binary >= 0 else np.uint8
-            masks = np.empty((0, *sample.ori_shape[:2]), dtype=dtype)
-        return InstanceData(bboxes=original_boxes.numpy(), scores=scores.numpy(),
-                            labels=labels.numpy().astype(np.int64), masks=masks)
+        instance_kwargs = dict(
+            bboxes=original_boxes.numpy(),
+            scores=scores.numpy(),
+            labels=labels.numpy().astype(np.int64))
+        if self.with_mask:
+            mask_thr = float(cfg_get(cfg, 'mask_thr_binary', 0.5))
+            if boxes.shape[0]:
+                roi_features = self.mask_roi_extractor(features, boxes, image_index)
+                masks = self.mask_head.paste(roi_features, labels, original_boxes,
+                                             sample.ori_shape, mask_thr).numpy()
+            else:
+                dtype = bool if mask_thr >= 0 else np.uint8
+                masks = np.empty((0, *sample.ori_shape[:2]), dtype=dtype)
+            instance_kwargs['masks'] = masks
+        return InstanceData(**instance_kwargs)

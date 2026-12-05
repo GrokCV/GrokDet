@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import os
 import pickle
 import random
+import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import jittor as jt
@@ -162,6 +163,12 @@ def set_seed(seed: Optional[int], deterministic: bool, logger=None) -> None:
 
 
 def setup_runtime_environment(env_cfg: Dict[str, Any], distributed: bool) -> None:
+    workspace_ratio = env_cfg.get('cudnn_workspace_ratio')
+    if workspace_ratio is not None:
+        if not 0 <= workspace_ratio <= 1:
+            raise ValueError('env_cfg.cudnn_workspace_ratio must be between 0 and 1')
+        if jt.has_cuda:
+            jt.cudnn.set_max_workspace_ratio(float(workspace_ratio))
     mp_cfg = env_cfg.get('mp_cfg', {})
     if not isinstance(mp_cfg, dict):
         raise TypeError(f'env_cfg.mp_cfg must be a dict, but got {type(mp_cfg)}')
@@ -301,6 +308,14 @@ class JtBaseModel(jt.Module):
     def execute(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
+    def train(self):
+        super().train()
+        # Jittor changes submodules' is_train flags without calling their train().
+        backbone = getattr(self, 'backbone', None)
+        if hasattr(backbone, 'freeze'):
+            backbone.freeze()
+        return self
+
     def forward(self, inputs, data_samples=None, mode: str = 'tensor'):
         raise NotImplementedError
 
@@ -395,7 +410,20 @@ class JtOptimWrapper:
             self.optimizer.backward(loss)
             max_norm = float(self.clip_grad.get('max_norm', 35.0))
             norm_type = float(self.clip_grad.get('norm_type', 2.0))
-            self.optimizer.clip_grad_norm(max_norm, norm_type)
+            if self.clip_grad.get('per_tensor', False) and norm_type == 2.:
+                # Reduce each gradient to one scalar, then scale every group
+                # with the same global L2 coefficient. Native clip_grad_norm
+                # materializes a concatenation as large as the entire model.
+                grads = [g for group in self.optimizer.param_groups
+                         for p, g in zip(group['params'], group['grads']) if not p.is_stop_grad()]
+                if grads:
+                    squared_norms = jt.stack([(g * g).sum() for g in grads])
+                    total_norm = squared_norms.sum().sqrt()
+                    coefficient = jt.minimum(max_norm / (total_norm + 1e-6), 1.)
+                    for grad in grads:
+                        grad.update(grad * coefficient)
+            else:
+                self.optimizer.clip_grad_norm(max_norm, norm_type)
             self.optimizer.step()
         else:
             self.optimizer.step(loss)
@@ -430,6 +458,9 @@ def _build_param_groups(model: jt.Module,
     bias_lr_mult = float(paramwise_cfg.get('bias_lr_mult', 1.0))
     bias_decay_mult = float(paramwise_cfg.get('bias_decay_mult', 1.0))
     norm_decay_mult = float(paramwise_cfg.get('norm_decay_mult', 1.0))
+    custom = paramwise_cfg.get('custom_keys', {})
+    # MMEngine resolves overlapping keys by length, with lexical order breaking ties.
+    custom_keys = sorted(custom, key=lambda key: (-len(key), key))
 
     norm_params = {id(p) for module in model.modules()
                    if isinstance(module, (jnn.BatchNorm, jnn.GroupNorm))
@@ -440,7 +471,11 @@ def _build_param_groups(model: jt.Module,
             continue
         lr_mult = 1.0
         wd_mult = 1.0
-        if id(param) in norm_params:
+        match = next((key for key in custom_keys if key in name), None)
+        if match is not None:
+            lr_mult = float(custom[match].get('lr_mult', 1.0))
+            wd_mult = float(custom[match].get('decay_mult', 1.0))
+        elif id(param) in norm_params:
             wd_mult = norm_decay_mult
         elif name.endswith('.bias') or name == 'bias':
             lr_mult = bias_lr_mult
@@ -537,13 +572,21 @@ def save_checkpoint(model: jt.Module,
         scheduler_state_dict(param_schedulers) if save_param_scheduler else None,
         'meta': meta,
         'message_hub': message_hub.state_dict(),
+        'data_rng_state': {'python': random.getstate(), 'numpy': np.random.get_state()},
     }
     if before_save_callback is not None:
         before_save_callback(checkpoint)
 
-    os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
-    with open(file_path, 'wb') as f:
-        pickle.dump(checkpoint, f)
+    directory = os.path.dirname(os.path.abspath(file_path))
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            pickle.dump(checkpoint, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(temp_name, file_path)
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
 
 
 def load_checkpoint(model: jt.Module,
@@ -555,6 +598,13 @@ def load_checkpoint(model: jt.Module,
         raise FileNotFoundError(f'Checkpoint file not found: {filename}')
 
     with open(filename, 'rb') as f:
+        magic = f.read(4)
+        if magic == b'PK\x03\x04':
+            raise ValueError(
+                f'{filename} appears to be a PyTorch ZIP checkpoint, which cannot be '
+                'loaded directly by the Jittor backend. Convert it offline first with: '
+                'python -m tools.convert_checkpoint export/convert')
+        f.seek(0)
         checkpoint = pickle.load(f)
 
     if isinstance(checkpoint, dict) and 'state_dict' in checkpoint:
@@ -565,7 +615,8 @@ def load_checkpoint(model: jt.Module,
     else:
         raise TypeError(f'Unsupported checkpoint format in {filename}: {type(checkpoint)}')
 
-    model_keys = set(model.state_dict().keys())
+    model_state = model.state_dict()
+    model_keys = set(model_state)
     ckpt_keys = set(state_dict.keys())
     missing = sorted(model_keys - ckpt_keys)
     unexpected = sorted(ckpt_keys - model_keys)
@@ -582,7 +633,17 @@ def load_checkpoint(model: jt.Module,
         if unexpected:
             logger.warning(f'Unexpected keys when loading {filename}: {unexpected[:10]}')
 
-    filtered = {k: v for k, v in state_dict.items() if k in model_keys}
+    filtered = {}
+    for name in model_keys.intersection(ckpt_keys):
+        value = state_dict[name]
+        if tuple(value.shape) == tuple(model_state[name].shape):
+            filtered[name] = value
+            continue
+        message = f'Checkpoint shape for {name}: {value.shape}, expected {model_state[name].shape}'
+        if strict:
+            raise ValueError(message)
+        if logger is not None:
+            logger.warning(message)
     model.load_parameters(filtered)
     return checkpoint
 

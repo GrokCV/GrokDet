@@ -132,10 +132,10 @@ class IterBasedTrainLoop:
         runner.message_hub.update_info('iter', runner.global_iter)
 
         train_iterator = self.create_train_iterator(current_epoch)
-        # A resumed iteration can lie inside a pseudo epoch. Continue with
-        # its next batch rather than replaying the beginning of that epoch.
-        for _ in range(runner.global_iter % iters_per_epoch):
-            next(train_iterator)
+        if backends.NAME == 'jittor':
+            # Resume at the next batch within the current pseudo epoch.
+            for _ in range(runner.global_iter % iters_per_epoch):
+                next(train_iterator)
         runner.optim_wrapper.initialize_count_status(
             runner.model, init_counts=runner.global_iter, max_counts=runner.max_iters)
 

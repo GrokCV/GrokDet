@@ -5,7 +5,7 @@ from typing import Sequence
 from mmengine.evaluator import DumpResults
 from mmengine.evaluator.metric import _to_cpu
 
-from backends import to_numpy
+import backends
 from structures.mask import encode_mask_results
 
 
@@ -36,7 +36,10 @@ class DumpDetResults(DumpResults):
                 pred = data_sample['pred_instances']
                 # encode mask to RLE
                 if 'masks' in pred:
-                    pred['masks'] = encode_mask_results(to_numpy(pred['masks']))
+                    masks = pred['masks']
+                    masks = (backends.to_numpy(masks) if backends.NAME == 'jittor'
+                             else masks.numpy())
+                    pred['masks'] = encode_mask_results(masks)
             if 'pred_panoptic_seg' in data_sample:
                 warnings.warn(
                     'Panoptic segmentation map will not be compressed. '

@@ -1,12 +1,19 @@
-"""Training targets and differentiable losses for Jittor segmentation models."""
+"""Training targets and differentiable losses for Jittor two-stage and segmentation models."""
 
 import cv2
 import jittor as jt
 import numpy as np
 from jittor import nn
 
-from ..ops.boxes import grid_priors
+from ..ops.boxes import (anchor_targets, as_numpy, assign_boxes, box_overlaps,
+                         encode_boxes, flatten_levels, regression_loss,
+                         sample_indices, to_indices)
 from .focal_loss import _binary_cross_entropy_with_logits
+
+# Compatibility aliases for shared box utilities.
+overlaps = box_overlaps
+indices = to_indices
+flatten = flatten_levels
 
 
 class _ProbabilityBCE(jt.Function):
@@ -23,128 +30,10 @@ class _ProbabilityBCE(jt.Function):
         return upstream * (prediction - target) / denominator, None
 
 
-def as_numpy(value):
-    if hasattr(value, 'tensor'):
-        value = value.tensor
-    return value.numpy() if hasattr(value, 'numpy') else np.asarray(value)
-
-
-def encode_boxes(priors, targets, means, stds):
-    prior_size = np.maximum(priors[:, 2:] - priors[:, :2], 1e-6)
-    target_size = np.maximum(targets[:, 2:] - targets[:, :2], 1e-6)
-    center_delta = ((targets[:, 2:] + targets[:, :2]) -
-                    (priors[:, 2:] + priors[:, :2])) * 0.5 / prior_size
-    deltas = np.concatenate((center_delta, np.log(target_size / prior_size)), axis=1)
-    return ((deltas - np.asarray(means)) / np.asarray(stds)).astype(np.float32)
-
-
-def overlaps(boxes, targets):
-    left = np.maximum(boxes[:, None, :2], targets[None, :, :2])
-    right = np.minimum(boxes[:, None, 2:], targets[None, :, 2:])
-    extent = np.maximum(right - left, 0)
-    intersection = extent[..., 0] * extent[..., 1]
-    area = np.maximum(boxes[:, 2:] - boxes[:, :2], 0).prod(axis=1)
-    target_area = np.maximum(targets[:, 2:] - targets[:, :2], 0).prod(axis=1)
-    return intersection / np.maximum(area[:, None] + target_area - intersection, 1e-6)
-
-
-def assign_boxes(boxes, targets, cfg):
-    """Return -1 for ignored boxes, 0 for background, and 1-based GT indices."""
-    if cfg.get('type', 'MaxIoUAssigner') != 'MaxIoUAssigner':
-        raise NotImplementedError('Jittor segmentation training requires MaxIoUAssigner')
-    if cfg.get('ignore_iof_thr', -1) > 0:
-        raise NotImplementedError('Positive ignore_iof_thr is not supported')
-    assigned = np.full(len(boxes), -1, np.int32)
-    if not len(targets):
-        assigned[:] = 0
-        return assigned
-    if not len(boxes):
-        return assigned
-    ious = overlaps(boxes, targets)
-    matched = ious.argmax(axis=1)
-    highest = ious[np.arange(len(boxes)), matched]
-    negative = cfg.get('neg_iou_thr', 0.5)
-    if isinstance(negative, (list, tuple)):
-        assigned[(highest >= negative[0]) & (highest < negative[1])] = 0
-    else:
-        assigned[highest < negative] = 0
-    positive = highest >= cfg.get('pos_iou_thr', 0.5)
-    assigned[positive] = matched[positive] + 1
-    if cfg.get('match_low_quality', True):
-        best = ious.max(axis=0)
-        for index in np.flatnonzero(best >= cfg.get('min_pos_iou', 0)):
-            candidates = (np.flatnonzero(ious[:, index] == best[index])
-                          if cfg.get('gt_max_assign_all', True) else
-                          np.array([ious[:, index].argmax()]))
-            assigned[candidates] = index + 1
-    return assigned
-
-
-def sample_indices(assigned, cfg):
-    positive = np.flatnonzero(assigned > 0)
-    negative = np.flatnonzero(assigned == 0)
-    sample_type = cfg.get('type', 'RandomSampler')
-    if sample_type == 'PseudoSampler':
-        return positive, negative
-    if sample_type != 'RandomSampler':
-        raise NotImplementedError(f'Unsupported Jittor sampler {sample_type}')
-    positive_count = min(len(positive), int(cfg['num'] * cfg['pos_fraction']))
-    positive = np.random.choice(positive, positive_count, replace=False)
-    negative_count = cfg['num'] - positive_count
-    if cfg.get('neg_pos_ub', -1) >= 0:
-        negative_count = min(negative_count, int(cfg['neg_pos_ub'] * max(1, positive_count)))
-    negative = np.random.choice(negative, min(len(negative), negative_count), replace=False)
-    return positive, negative
-
-
-def indices(value):
-    return jt.array(np.asarray(value, np.int32)).stop_grad()
-
-
-def regression_loss(prediction, target, cfg, average):
-    delta = (prediction - jt.array(target).stop_grad()).abs()
-    loss_type = cfg.get('type', 'L1Loss')
-    if loss_type == 'SmoothL1Loss':
-        beta = cfg.get('beta', 1.0)
-        if beta > 0:
-            delta = jt.where(delta < beta, 0.5 * delta.sqr() / beta, delta - 0.5 * beta)
-    elif loss_type != 'L1Loss':
-        raise NotImplementedError(f'Unsupported Jittor regression loss {loss_type}')
-    return delta.sum() * cfg.get('loss_weight', 1.0) / max(1, average)
-
-
-def anchor_targets(head, outputs, sample, cfg, yolact=False):
-    priors, flags = [], []
-    pad_height, pad_width = sample.get('pad_shape', sample.batch_input_shape)
-    for level, output in enumerate(outputs):
-        height, width = output[0].shape[-2:]
-        stride = head.strides[level]
-        base_size = head.base_sizes[level] if yolact else stride
-        center = head.centers[level] if yolact else (0, 0)
-        priors.append(grid_priors(height, width, stride, base_size, center,
-                                  head.ratios, head.scales).numpy())
-        ys, xs = np.mgrid[:height, :width]
-        valid = (ys < np.ceil(pad_height / stride)) & (xs < np.ceil(pad_width / stride))
-        flags.append(np.repeat(valid.reshape(-1), len(head.ratios) * len(head.scales)))
-    priors = np.concatenate(priors)
-    boxes = as_numpy(sample.gt_instances.bboxes).astype(np.float32)
-    valid = np.concatenate(flags)
-    border = cfg.get('allowed_border', -1)
-    if border >= 0:
-        height, width = sample.img_shape[:2]
-        valid &= ((priors[:, 0] >= -border) & (priors[:, 1] >= -border) &
-                  (priors[:, 2] < width + border) & (priors[:, 3] < height + border))
-    assigned = np.full(len(priors), -1, np.int32)
-    assigned[valid] = assign_boxes(priors[valid], boxes, cfg['assigner'])
-    positive, negative = sample_indices(assigned, cfg['sampler'])
-    target = encode_boxes(priors[positive], boxes[assigned[positive] - 1],
-                           head.means, head.stds)
-    return positive, negative, assigned[positive] - 1, target
-
-
-def flatten(outputs, image_index, field, channels):
-    return jt.concat([output[field][image_index].transpose(1, 2, 0).reshape(-1, channels)
-                      for output in outputs])
+def padded_masks(sample):
+    masks = sample.gt_instances.masks.to_ndarray().astype(np.float32)
+    height, width = sample.batch_input_shape
+    return np.pad(masks, ((0, 0), (0, height - masks.shape[1]), (0, width - masks.shape[2])))
 
 
 def yolact_loss(model, features, levels, prototypes, samples):
@@ -158,31 +47,28 @@ def yolact_loss(model, features, levels, prototypes, samples):
     for image_index, (sample, target) in enumerate(zip(samples, targets)):
         positive, negative, matched, box_targets = target
         classes = as_numpy(sample.gt_instances.labels).astype(np.int32)
-        logits = flatten(levels, image_index, 0, head.cls_channels)
-        deltas = flatten(levels, image_index, 1, 4)
-        coefficients = flatten(levels, image_index, 2, head.num_protos)
+        logits = flatten_levels(levels, image_index, 0, head.cls_channels)
+        deltas = flatten_levels(levels, image_index, 1, 4)
+        coefficients = flatten_levels(levels, image_index, 2, head.num_protos)
         labels = np.full(logits.shape[0], head.cls_channels - 1, np.int32)
         labels[positive] = classes[matched]
-        per_anchor = nn.cross_entropy_loss(logits, indices(labels), reduction='none')
+        per_anchor = nn.cross_entropy_loss(logits, to_indices(labels), reduction='none')
         negative_count = min(len(negative), cfg.get('neg_pos_ratio', 3) * len(positive)
                              if len(positive) else len(negative))
-        negative_loss = (jt.topk(per_anchor[indices(negative)], negative_count)[0].sum()
+        negative_loss = (jt.topk(per_anchor[to_indices(negative)], negative_count)[0].sum()
                          if negative_count else logits.sum() * 0)
-        losses['loss_cls'] += (per_anchor[indices(positive)].sum() + negative_loss) / normalizer
-        losses['loss_bbox'] += regression_loss(deltas[indices(positive)], box_targets,
-                                               head.loss_bbox_cfg, normalizer)
+        losses['loss_cls'] += (per_anchor[to_indices(positive)].sum() + negative_loss) / normalizer
+        if len(positive):
+            losses['loss_bbox'] += regression_loss(deltas[to_indices(positive)], box_targets,
+                                                   head.loss_bbox_cfg, normalizer)
+        else:
+            losses['loss_bbox'] += deltas.sum() * 0
         mask_losses = yolact_mask_loss(model.mask_head, features[0][image_index:image_index + 1],
                                        prototypes[image_index], coefficients, positive, matched,
                                        sample, mask_normalizer, len(samples))
         for name, value in mask_losses.items():
             losses[name] += value
     return losses
-
-
-def padded_masks(sample):
-    masks = sample.gt_instances.masks.to_ndarray().astype(np.float32)
-    height, width = sample.batch_input_shape
-    return np.pad(masks, ((0, 0), (0, height - masks.shape[1]), (0, width - masks.shape[2])))
 
 
 def yolact_mask_loss(head, feature, prototypes, coefficients, positive, matched,
@@ -210,7 +96,7 @@ def yolact_mask_loss(head, feature, prototypes, coefficients, positive, matched,
     selection = (np.random.permutation(len(positive))[:head.max_masks_to_train]
                  if len(positive) > head.max_masks_to_train else np.arange(len(positive)))
     matched = matched[selection]
-    coefficients = coefficients[indices(positive[selection])]
+    coefficients = coefficients[to_indices(positive[selection])]
     predicted = jt.matmul(coefficients, prototypes.reshape(prototypes.shape[0], -1)).sigmoid()
     predicted = predicted.reshape(-1, height, width)
     boxes = as_numpy(sample.gt_instances.bboxes)[matched]
@@ -231,23 +117,34 @@ def yolact_mask_loss(head, feature, prototypes, coefficients, positive, matched,
 
 
 def two_stage_loss(model, features, samples):
+    """Unified RPN + RoI training loss for Faster R-CNN, Mask R-CNN, and Panoptic FPN."""
     cfg = model.train_cfg
     head = model.rpn_head
     outputs = head(features)
     targets = [anchor_targets(head, outputs, sample, cfg['rpn']) for sample in samples]
     normalizer = sum(max(1, len(item[0])) + max(1, len(item[1])) for item in targets)
+    cls_weight = float(getattr(head, 'loss_cls_cfg', {}).get('loss_weight', 1.0))
     losses = dict(loss_rpn_cls=0, loss_rpn_bbox=0)
     roi_losses = []
     for image_index, (sample, target) in enumerate(zip(samples, targets)):
         positive, negative, _, box_targets = target
         selected = np.concatenate((positive, negative))
-        logits = flatten(outputs, image_index, 0, 1).reshape(-1)
-        deltas = flatten(outputs, image_index, 1, 4)
-        binary_target = jt.array(np.concatenate((np.ones(len(positive)), np.zeros(len(negative)))).astype(np.float32)).stop_grad()
-        losses['loss_rpn_cls'] += _binary_cross_entropy_with_logits(
-            logits[indices(selected)], binary_target).sum() / normalizer
-        losses['loss_rpn_bbox'] += regression_loss(deltas[indices(positive)], box_targets,
-                                                   head.loss_bbox_cfg, normalizer)
+        logits = flatten_levels(outputs, image_index, 0, 1).reshape(-1)
+        deltas = flatten_levels(outputs, image_index, 1, 4)
+        if len(selected):
+            binary_target = jt.array(
+                np.concatenate((np.ones(len(positive)), np.zeros(len(negative)))).astype(np.float32)
+            ).stop_grad()
+            losses['loss_rpn_cls'] += (
+                _binary_cross_entropy_with_logits(logits[to_indices(selected)], binary_target).sum()
+                * cls_weight / normalizer)
+        else:
+            losses['loss_rpn_cls'] += logits.sum() * 0
+        if len(positive):
+            losses['loss_rpn_bbox'] += regression_loss(deltas[to_indices(positive)], box_targets,
+                                                       head.loss_bbox_cfg, normalizer)
+        else:
+            losses['loss_rpn_bbox'] += deltas.sum() * 0
         # Proposal selection is deliberately detached, as in the PyTorch path.
         with jt.no_grad():
             proposals = head.predict(outputs, image_index, sample.img_shape, cfg['rpn_proposal']).numpy()
@@ -286,36 +183,52 @@ def crop_mask_targets(masks, boxes, matched, size):
 
 
 def roi_loss(head, features, proposals, sample, image_index, cfg):
-    boxes = as_numpy(sample.gt_instances.bboxes).astype(np.float32)
-    labels = as_numpy(sample.gt_instances.labels).astype(np.int32)
+    """Compute R-CNN bbox loss and (when ``head.with_mask``) mask loss."""
+    boxes = as_numpy(sample.gt_instances.bboxes).astype(np.float32).reshape(-1, 4)
+    labels = as_numpy(sample.gt_instances.labels).astype(np.int32).reshape(-1)
     assigned = assign_boxes(proposals, boxes, cfg['assigner'])
-    if cfg['sampler'].get('add_gt_as_proposals', True):
-        proposals = np.concatenate((boxes, proposals))
+    if cfg['sampler'].get('add_gt_as_proposals', True) and len(boxes):
+        proposals = np.concatenate((boxes, proposals), axis=0)
         # Each prepended GT proposal must keep its own identity, including
         # duplicate boxes with different labels (SamplingResult.add_gt_).
         assigned = np.concatenate((np.arange(1, len(boxes) + 1, dtype=np.int32), assigned))
     positive, negative = sample_indices(assigned, cfg['sampler'])
     selected = np.concatenate((positive, negative))
+    if not len(selected):
+        zero = sum(feat.sum() * 0 for feat in features)
+        losses = dict(loss_cls=zero, loss_bbox=zero)
+        if head.with_mask:
+            losses['loss_mask'] = zero + sum(p.sum() * 0 for p in head.mask_head.parameters())
+        return losses
+
     matched = assigned[positive] - 1
     roi_features = head.bbox_roi_extractor(features, jt.array(proposals[selected]).stop_grad(), image_index)
     logits, deltas = head.bbox_head(roi_features)
     classes = np.concatenate((labels[matched], np.full(len(negative), head.bbox_head.num_classes)))
-    loss_cls = nn.cross_entropy_loss(logits, indices(classes))
+    cls_weight = float(getattr(head.bbox_head, 'loss_cls_cfg', {}).get('loss_weight', 1.0))
+    loss_cls = nn.cross_entropy_loss(logits, to_indices(classes)) * cls_weight
     if not len(positive):
-        mask_zero = sum(parameter.sum() * 0 for parameter in head.mask_head.parameters())
-        return dict(loss_cls=loss_cls, loss_bbox=deltas.sum() * 0, loss_mask=mask_zero + roi_features.sum() * 0)
+        losses = dict(loss_cls=loss_cls, loss_bbox=deltas.sum() * 0)
+        if head.with_mask:
+            mask_zero = sum(parameter.sum() * 0 for parameter in head.mask_head.parameters())
+            losses['loss_mask'] = mask_zero + roi_features.sum() * 0
+        return losses
+
     positive_deltas = deltas[:len(positive)]
     if not head.bbox_head.class_agnostic:
         positive_deltas = positive_deltas.reshape(-1, head.bbox_head.num_classes, 4)[
-            jt.arange(len(positive)), indices(labels[matched])]
+            jt.arange(len(positive)), to_indices(labels[matched])]
     target = encode_boxes(proposals[positive], boxes[matched], head.bbox_head.means, head.bbox_head.stds)
     loss_bbox = regression_loss(positive_deltas, target, head.bbox_head.loss_bbox_cfg, len(selected))
-    mask_features = head.mask_roi_extractor(features, jt.array(proposals[positive]).stop_grad(), image_index)
-    mask_logits = head.mask_head(mask_features)[jt.arange(len(positive)), indices(labels[matched])]
-    masks = padded_masks(sample)
-    target = crop_mask_targets(masks, proposals[positive], matched, cfg['mask_size'])
-    loss_mask = _binary_cross_entropy_with_logits(mask_logits, jt.array(target).stop_grad()).mean()
-    return dict(loss_cls=loss_cls, loss_bbox=loss_bbox, loss_mask=loss_mask)
+    losses = dict(loss_cls=loss_cls, loss_bbox=loss_bbox)
+    if head.with_mask:
+        mask_features = head.mask_roi_extractor(features, jt.array(proposals[positive]).stop_grad(), image_index)
+        mask_logits = head.mask_head(mask_features)[jt.arange(len(positive)), to_indices(labels[matched])]
+        masks = padded_masks(sample)
+        mask_target = crop_mask_targets(masks, proposals[positive], matched, cfg['mask_size'])
+        losses['loss_mask'] = _binary_cross_entropy_with_logits(
+            mask_logits, jt.array(mask_target).stop_grad()).mean()
+    return losses
 
 
 def semantic_loss(head, features, samples):
@@ -336,6 +249,6 @@ def semantic_loss(head, features, samples):
     valid = target != head.ignore_index
     safe_target = np.where(valid, target, 0)
     flattened = logits.transpose(0, 2, 3, 1).reshape(-1, logits.shape[1])
-    pixel_losses = nn.cross_entropy_loss(flattened, indices(safe_target.reshape(-1)), reduction='none')
+    pixel_losses = nn.cross_entropy_loss(flattened, to_indices(safe_target.reshape(-1)), reduction='none')
     # MMDetection's default avg_non_ignore=False includes ignored pixels in the divisor.
     return (pixel_losses * jt.array(valid.reshape(-1).astype(np.float32))).mean() * head.loss_seg_weight

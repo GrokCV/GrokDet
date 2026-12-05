@@ -10,6 +10,8 @@ _RESNET_BUILDERS = {
 }
 
 _OPENMMLAB_URLS = {
+    'torchvision://resnet50':
+        'https://download.pytorch.org/models/resnet50-0676ba61.pth',
     'open-mmlab://detectron/resnet50_caffe':
         'https://download.openmmlab.com/pretrain/third_party/resnet50_caffe-788b5fa3.pth',
     'open-mmlab://detectron/resnet101_caffe':
@@ -94,8 +96,7 @@ class ResNet(nn.Module):
             self.net.load_parameters(pretrained.state_dict())
             return
 
-        path = _OPENMMLAB_URLS.get(checkpoint, checkpoint)
-        weights = jt.load(path)
+        weights = jt.load(_OPENMMLAB_URLS.get(checkpoint, checkpoint))
         weights = weights.get('state_dict', weights)
         expected = self.net.state_dict()
         for name, param in expected.items():

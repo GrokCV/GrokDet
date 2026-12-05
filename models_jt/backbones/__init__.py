@@ -1,3 +1,4 @@
 from .resnet import ResNet
+from .swin import SwinTransformer
 
-__all__ = ['ResNet']
+__all__ = ['ResNet', 'SwinTransformer']
