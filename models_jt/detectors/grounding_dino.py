@@ -1,89 +1,120 @@
-"""GrokDet training and prediction adapter for COCO Grounding DINO Swin-T."""
-import os
-from pathlib import Path
+"""Grounding DINO detector in native Jittor matching ``models/detectors/grounding_dino.py``."""
 
 import jittor as jt
+from jittor import nn
 from mmengine.structures import InstanceData
 
-from backends.jittor_backend import JtBaseModel
-from ..dino_transformer import init_transformer_weights, top_detections
-from ..dino_training import DinoCriterion, Targets, batch_losses
-from ..grounding_dino import GroundingCore
-from ..grounding_text import encode_class_prompt
+from utils.builder import build_language_model
+
+from ..layers.transformer.dino_layers import (prepare_pyramid, select_proposals,
+                                              top_detections)
+from ..layers.transformer.grounding_dino_layers import (
+    GroundingDinoTransformerDecoder, GroundingDinoTransformerEncoder)
+from ..losses.dino_criterion import Targets, batch_losses, decoder_losses
+from .dino import DINO
 
 
-def resolve_vocab(language_model, vocab_path):
-    location = vocab_path or os.environ.get('GROKDET_BERT_VOCAB') or language_model['name']
-    path = Path(location).expanduser()
-    if path.is_file():
-        return path
-    if (path / 'vocab.txt').is_file():
-        return path / 'vocab.txt'
-    if str(location) == 'bert-base-uncased':
-        try:
-            from huggingface_hub import try_to_load_from_cache
-        except ImportError:
-            pass
-        else:
-            for model in ('google-bert/bert-base-uncased', 'bert-base-uncased'):
-                cached = try_to_load_from_cache(model, 'vocab.txt')
-                if isinstance(cached, str) and Path(cached).is_file():
-                    return Path(cached)
-    raise FileNotFoundError(
-        f'Cannot find BERT vocab.txt at {path}. Set model.language_model.name to the local '
-        'bert-base-uncased directory or GROKDET_BERT_VOCAB to its vocab.txt.')
+class GroundingDINO(DINO):
+    """Open-set Grounding DINO inheriting from ``DINO`` as in the PyTorch backend."""
 
-
-class GroundingDINO(GroundingCore, JtBaseModel):
-    def __init__(self, backbone, neck, bbox_head, language_model, encoder, decoder,
-                 positional_encoding, num_queries=900, with_box_refine=True,
-                 as_two_stage=True, data_preprocessor=None, train_cfg=None, test_cfg=None,
-                 init_cfg=None, dn_cfg=None, vocab_path=None):
-        if (backbone.get('type') != 'SwinTransformer' or backbone.get('embed_dims') != 96
-                or tuple(backbone.get('depths', ())) != (2, 2, 6, 2)
-                or tuple(neck.get('in_channels', ())) != (192, 384, 768)
-                or bbox_head.get('num_classes') != 80 or num_queries != 900
-                or not as_two_stage or not with_box_refine
-                or encoder['num_layers'] != 6 or decoder['num_layers'] != 6
-                or positional_encoding['temperature'] != 20):
-            raise ValueError('This Jittor implementation requires the Grounding DINO Swin-T COCO configuration')
-        if isinstance(data_preprocessor, dict):
-            data_preprocessor = data_preprocessor.copy()
-            if data_preprocessor.pop('pad_mask', False):
-                raise ValueError('COCO bbox inference requires pad_mask=False')
-        super().__init__(data_preprocessor=data_preprocessor, init_cfg=init_cfg)
-        self._vocab = resolve_vocab(language_model, vocab_path)
+    def __init__(self,
+                 language_model,
+                 *args,
+                 vocab_path=None,
+                 **kwargs) -> None:
+        self.language_model_cfg = dict(language_model)
+        if vocab_path is not None:
+            self.language_model_cfg['vocab_path'] = vocab_path
         self._classes = None
-        self.max_per_img = int((test_cfg or {}).get('max_per_img', 300))
-        self.criterion = DinoCriterion(bbox_head, train_cfg, dn_cfg)
-        self._init_detector(backbone.get('drop_path_rate', .2))
+        self._prompt = None
+        self._encoded_prompt = None
+        super().__init__(*args, **kwargs)
 
-    def init_weights(self):
+    def _init_layers(self) -> None:
+        self.encoder = GroundingDinoTransformerEncoder(**self.encoder_cfg)
+        self.decoder = GroundingDinoTransformerDecoder(**self.decoder_cfg)
+        self.embed_dims = self.encoder.embed_dims
+        self.query_embedding = nn.Embedding(self.num_queries, self.embed_dims)
+        self.level_embed = jt.zeros((self.num_feature_levels, self.embed_dims))
+        self.memory_trans_fc = nn.Linear(self.embed_dims, self.embed_dims)
+        self.memory_trans_norm = nn.LayerNorm(self.embed_dims)
+        self.language_model = build_language_model(self.language_model_cfg)
+        self.text_feat_map = nn.Linear(self.language_model.language_dim, self.embed_dims)
+
+    def init_weights(self) -> None:
         if self._is_init:
             return
         super().init_weights()
-        init_transformer_weights(self)
         jt.init.xavier_uniform_(self.text_feat_map.weight)
-        jt.init.constant_(self.text_feat_map.bias, 0.)
+        jt.init.constant_(self.text_feat_map.bias, 0.0)
 
-    def forward(self, inputs, data_samples=None, mode='tensor'):
+    def load_parameters(self, params):
+        self._encoded_prompt = None
+        return super().load_parameters(params)
+
+    def train(self):
+        self._encoded_prompt = None
+        return super().train()
+
+    def eval(self):
+        self._encoded_prompt = None
+        return super().eval()
+
+    def _encode_prompt(self, prompt):
+        if self._encoded_prompt is None or self._encoded_prompt[0] is not prompt:
+            ids, positions, allowed, class_map = [jt.array(x) for x in prompt]
+            with jt.no_grad():
+                text = self.text_feat_map(self.language_model(ids, positions, allowed))
+                text.sync()
+            self._encoded_prompt = (prompt, text, positions, allowed, class_map)
+        return self._encoded_prompt[1:]
+
+    def _decode_image(self, image: jt.Var, prompt, target=None, batch=None):
+        if target is not None:
+            self._encoded_prompt = None
+            ids, positions, allowed = [jt.array(a) for a in prompt[:3]]
+            text = self.text_feat_map(self.language_model(ids, positions, allowed))
+        else:
+            text, positions, allowed, class_map = self._encode_prompt(prompt)
+
+        feats = self.extract_feat(image)
+        num_feats = self.embed_dims // 2
+        vision, pos, shapes, refs, proposals, valid = prepare_pyramid(
+            feats, self.level_embed, num_feats=num_feats, temperature=self.temperature)
+        memory, text = self.encoder(vision, pos, shapes, refs, text, positions, allowed)
+        proposal_memory = jt.where(valid, memory, 0.0)
+        proposal_memory = self.memory_trans_norm(self.memory_trans_fc(proposal_memory))
+        enc_logits = self.bbox_head.cls_branches[-1](proposal_memory, text)
+        enc_boxes = self.bbox_head.reg_branches[-1](proposal_memory) + proposals
+        if target is not None:
+            return decoder_losses(self, memory, shapes, enc_logits, enc_boxes, target, batch, text)
+
+        reference = select_proposals(enc_logits, enc_boxes, self.num_queries)
+        query = self.query_embedding.weight[:reference.shape[1]].unsqueeze(0)
+        logits, boxes = self.decoder(query, memory, shapes, reference, text, self.bbox_head)
+        scores = jt.matmul(logits.sigmoid(), class_map)
+        return boxes[0], scores[0]
+
+    def forward(self, inputs: jt.Var, data_samples=None, mode: str = 'tensor'):
         if mode not in ('predict', 'tensor', 'loss'):
             raise ValueError(f'Invalid Grounding DINO forward mode {mode!r}')
         if data_samples is None or len(data_samples) != inputs.shape[0]:
             raise ValueError('Supply a data sample with text for each image')
+
         raw_outputs = []
         image_results = []
-        if mode == 'loss':
-            batch = self.criterion.batch_groups(data_samples)
+        batch = self.criterion.batch_groups(data_samples) if mode == 'loss' else None
+
         for i, sample in enumerate(data_samples):
             classes = sample.text
             if isinstance(classes, str):
                 if not sample.get('custom_entities', False):
-                    raise ValueError('Use the COCO class list or a period-separated custom-entities prompt')
+                    raise ValueError('Use a class list or a period-separated custom-entities prompt')
                 classes = [word.strip() for word in classes.split('.') if word.strip()]
             classes = tuple(classes)
             if classes != self._classes:
-                self._prompt = encode_class_prompt(self._vocab, classes)
+                self._prompt = self.language_model.encode_classes(
+                    classes, max_tokens=self.bbox_head.max_text_len)
                 self._classes = classes
             height, width = sample.img_shape[:2]
             image = inputs[i:i + 1, :, :height, :width]
@@ -95,10 +126,14 @@ class GroundingDINO(GroundingCore, JtBaseModel):
             if mode == 'tensor':
                 raw_outputs.append((boxes, scores))
                 continue
-            xyxy, scores, labels = top_detections(scores.unsqueeze(0), boxes.unsqueeze(0),
-                                                  (height, width), sample.scale_factor, self.max_per_img)
-            sample.pred_instances = InstanceData(bboxes=xyxy.numpy(), scores=scores.numpy(),
-                                                 labels=labels.numpy().astype('int64'))
+            xyxy, scores, labels = top_detections(
+                scores.unsqueeze(0), boxes.unsqueeze(0),
+                (height, width), sample.scale_factor, self.max_per_img)
+            sample.pred_instances = InstanceData(
+                bboxes=xyxy.numpy(),
+                scores=scores.numpy(),
+                labels=labels.numpy().astype('int64'))
+
         if mode == 'loss':
             return batch_losses(image_results, batch)
         return data_samples if mode == 'predict' else raw_outputs

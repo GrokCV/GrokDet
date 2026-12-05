@@ -594,22 +594,17 @@ def load_checkpoint(model: jt.Module,
                     map_location: str = 'cpu',
                     strict: bool = False,
                     logger=None) -> Dict[str, Any]:
-    from models_jt.checkpoint import (GROUNDING_PRETRAIN_SHA256, GROUNDING_PRETRAIN_URL,
-                                     RELEASES, grounding_pretrain_path, load_official, sha256)
-
-    if filename == GROUNDING_PRETRAIN_URL:
-        filename = grounding_pretrain_path()
     if not os.path.isfile(filename):
         raise FileNotFoundError(f'Checkpoint file not found: {filename}')
 
-    if str(filename).lower().endswith('.pth'):
-        digest = sha256(filename)
-        if digest == GROUNDING_PRETRAIN_SHA256 and type(model).__name__ == 'GroundingDINO':
-            return load_official(model, filename, digest=digest, pretraining=True)
-        if digest in RELEASES.values():
-            return load_official(model, filename, digest=digest)
-
     with open(filename, 'rb') as f:
+        magic = f.read(4)
+        if magic == b'PK\x03\x04':
+            raise ValueError(
+                f'{filename} appears to be a PyTorch ZIP checkpoint, which cannot be '
+                'loaded directly by the Jittor backend. Convert it offline first with: '
+                'python -m tools.convert_checkpoint export/convert')
+        f.seek(0)
         checkpoint = pickle.load(f)
 
     if isinstance(checkpoint, dict) and 'state_dict' in checkpoint:

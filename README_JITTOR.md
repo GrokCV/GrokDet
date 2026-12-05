@@ -30,34 +30,42 @@ export GROKDET_BACKEND=jittor
 python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda
 ```
 
-### Train and resume a COCO detector
+### 4. Convert PyTorch / MMDetection Checkpoints
 
-The single-GPU FP32 training entry supports the R50-FPN Faster R-CNN and
-RetinaNet, Caffe R50-FPN FCOS, four-scale R50 DINO and Swin-T COCO Grounding
-DINO configurations listed in [the experiments](experients/README.md).
-Place `train2017/`, `val2017/` and their `annotations/instances_*.json`
-under the config's COCO data root. Grounding DINO also needs the uncased BERT
-vocabulary. Set `GROKDET_BERT_VOCAB` to the local `vocab.txt`. Its COCO
-fine-tuning config loads the OpenMMLab Swin-T pretraining checkpoint.
+The Jittor runtime does not depend on PyTorch. To use official PyTorch/MMDetection `.pth` weights on Jittor, convert them offline with `tools/convert_checkpoint.py`:
 
-For example, start FCOS with the release weights, then resume from the first
-epoch using the path printed by the checkpoint hook:
+```bash
+# Step 1 (PyTorch env): export tensors to .npz
+python -m tools.convert_checkpoint export \
+  /data/weights/fcos_r50_caffe_fpn_gn-head_1x_coco-821213aa.pth /tmp/fcos.npz
+
+# Step 2 (Jittor env): map keys, verify shapes, and save Jittor .pkl
+GROKDET_BACKEND=jittor python -m tools.convert_checkpoint convert \
+  /tmp/fcos.npz /data/weights/fcos_jittor.pkl \
+  --config configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py
+```
+
+### 5. Train, Resume, and Evaluate
+
+Place `train2017/`, `val2017/` and their `annotations/instances_*.json` under the config's COCO data root. Grounding DINO also needs the uncased BERT vocabulary; set `GROKDET_BERT_VOCAB` to the local `vocab.txt`.
 
 ```bash
 export GROKDET_BACKEND=jittor
+
+# Evaluate on COCO val2017
+python test.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py \
+  /data/weights/fcos_jittor.pkl --device cuda
+
+# Fine-tune or train from converted weights, then resume from a checkpoint
 python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda \
-  --load-from /data/weights/fcos_r50_caffe_fpn_gn-head_1x_coco-821213aa.pth
+  --load-from /data/weights/fcos_jittor.pkl
 python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda \
   --resume-from /path/to/run/epoch_1.pth
 ```
 
-GrokDet saves the model, optimizer, learning-rate scheduler, training counters
-and data-augmentation RNG state in its native Jittor checkpoint.
+GrokDet saves the model, optimizer, learning-rate scheduler, training counters and data-augmentation RNG state in its native Jittor checkpoint.
 
-### Evaluate official COCO detector checkpoints
+### 6. Detailed Model Guides
 
-See [the inference experiments](experients/README.md) for the supported Faster R-CNN,
-RetinaNet, FCOS, DINO and Grounding DINO releases, COCO val2017 data layout,
-and the command to produce the six bbox AP metrics. The runner selects the
-Jittor backend and loads the published detector weights on the CPU before
-running inference on CUDA.
+- Detection models (FCOS, RetinaNet, Faster R-CNN, DINO, Grounding DINO): [docs/jittor-detection.md](docs/jittor-detection.md)
+- Segmentation models (YOLACT, Mask R-CNN, Panoptic FPN): [docs/jittor-segmentation-training.md](docs/jittor-segmentation-training.md)

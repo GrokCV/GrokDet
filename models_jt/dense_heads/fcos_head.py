@@ -161,7 +161,7 @@ class FCOSHead(nn.Module):
             levels.append((self.cls(cls_feat), reg_out, self.center(center_feat)))
         return levels
 
-    def loss(self, levels, samples):
+    def loss(self, levels, samples, train_cfg=None):
         points, limits, strides_list = [], [], []
         for i, (cls, _, _) in enumerate(levels):
             pts = _grid(*cls.shape[2:], self.strides[i])

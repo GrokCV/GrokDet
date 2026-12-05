@@ -30,7 +30,7 @@ class SingleStageDetector(JtBaseModel):
         feats = self.extract_feat(inputs)
         levels = self.bbox_head(feats)
         if mode == 'loss':
-            return self.bbox_head.loss(levels, data_samples)
+            return self.bbox_head.loss(levels, data_samples, self.train_cfg)
         if mode == 'predict':
             return self.bbox_head.predict(levels, data_samples, self.test_cfg)
         if mode == 'tensor':
