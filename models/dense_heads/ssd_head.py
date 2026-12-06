@@ -108,6 +108,7 @@ class SSDHead(AnchorHead):
 
         self.bbox_coder = build_taskutils(bbox_coder)
         self.reg_decoded_bbox = reg_decoded_bbox
+        self.loss_cls = None  # SSD computes its classification loss directly with F.cross_entropy.
         self.use_sigmoid_cls = False
         self.cls_focal_loss = False
         self.train_cfg = train_cfg
