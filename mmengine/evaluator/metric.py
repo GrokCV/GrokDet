@@ -190,7 +190,7 @@ def _to_cpu(data: Any) -> Any:
     if backends.is_tensor(data):
         return data.to('cpu') if backends.NAME == 'pytorch' else backends.to_numpy(data)
     if isinstance(data, BaseDataElement):
-        return data.to('cpu')
+        return data.to('cpu') if backends.NAME == 'pytorch' else data.numpy()
     elif isinstance(data, list):
         return [_to_cpu(d) for d in data]
     elif isinstance(data, tuple):

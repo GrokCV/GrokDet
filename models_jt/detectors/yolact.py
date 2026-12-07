@@ -47,8 +47,8 @@ class YOLACT(SingleStageDetector):
                 prototypes[image_index], boxes, coeffs, sample, self.test_cfg)
             scale = jt.array(np.tile(sample.scale_factor, 2)).float32()
             sample.pred_instances = InstanceData(
-                bboxes=(boxes / scale).numpy(),
-                scores=scores.numpy(),
-                labels=labels.numpy().astype(np.int64),
-                masks=masks.numpy())
+                bboxes=(boxes / scale).float32().stop_grad(),
+                scores=scores.float32().stop_grad(),
+                labels=labels.int64().stop_grad(),
+                masks=masks.stop_grad())
         return data_samples

@@ -175,13 +175,14 @@ class RetinaHead(nn.Module):
                 scale = np.asarray(sample.scale_factor, dtype=np.float32).reshape(-1)
                 if scale.size == 2:
                     scale = np.tile(scale, 2)
-                pred_boxes = boxes[keep].numpy() / scale
-                pred_scores = scores[keep].numpy()
-                pred_labels = labels[keep].numpy().astype(np.int64)
+                scale_var = jt.array(scale, dtype='float32')
+                pred_boxes = (boxes[keep] / scale_var).float32().stop_grad()
+                pred_scores = scores[keep].float32().stop_grad()
+                pred_labels = labels[keep].int64().stop_grad()
             else:
-                pred_boxes = np.empty((0, 4), dtype=np.float32)
-                pred_scores = np.empty((0,), dtype=np.float32)
-                pred_labels = np.empty((0,), dtype=np.int64)
+                pred_boxes = jt.zeros((0, 4), dtype='float32').stop_grad()
+                pred_scores = jt.zeros((0,), dtype='float32').stop_grad()
+                pred_labels = jt.zeros((0,), dtype='int64').stop_grad()
 
             sample.pred_instances = InstanceData(
                 bboxes=pred_boxes, scores=pred_scores, labels=pred_labels)

@@ -266,9 +266,7 @@ class CocoPanopticMetric(BaseMetric):
         result = dict()
         result['img_id'] = img_id
         # shape (1, H, W) -> (H, W)
-        sem_seg = pred['pred_panoptic_seg']['sem_seg']
-        pan = (backends.to_numpy(sem_seg) if backends.NAME == 'jittor'
-               else sem_seg.cpu().numpy())[0]
+        pan = backends.to_numpy(pred['pred_panoptic_seg']['sem_seg'])[0]
         ignore_index = pred['pred_panoptic_seg'].get(
             'ignore_index', len(self.dataset_meta['classes']))
         pan_labels = np.unique(pan)

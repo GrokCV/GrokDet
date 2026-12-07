@@ -67,6 +67,6 @@ class DINOHead(nn.Module):
         xyxy, det_scores, labels = top_detections(
             scores, boxes, (height, width), sample.scale_factor, max_per_img)
         return InstanceData(
-            bboxes=xyxy.numpy(),
-            scores=det_scores.numpy(),
-            labels=labels.numpy().astype('int64'))
+            bboxes=xyxy.float32().stop_grad(),
+            scores=det_scores.float32().stop_grad(),
+            labels=labels.int64().stop_grad())

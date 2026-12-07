@@ -106,5 +106,5 @@ class PanopticFPNHead(nn.Module):
                 scores[i:i + 1, :, :h, :w],
                 size=sample.ori_shape[:2], mode='bilinear',
                 align_corners=False)[0]
-            labels.append(jt.argmax(restored, dim=0)[0].numpy())
+            labels.append(jt.argmax(restored, dim=0)[0].stop_grad())
         return labels

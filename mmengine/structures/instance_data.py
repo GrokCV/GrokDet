@@ -213,12 +213,20 @@ class InstanceData(BaseDataElement):
                 assert len(item) == len(self)
                 indexes = np.nonzero(item)[0].tolist()
             else:
-                indexes = item.tolist()
+                length = len(self)
+                indexes = [i + length if i < 0 else i for i in item.tolist()]
+            jt_idx = None
             for k, v in self.items():
                 if isinstance(v, np.ndarray):
                     new_data[k] = v[item]
                 elif backends.is_tensor(v):
-                    new_data[k] = backends.to_numpy(v)[item]
+                    import jittor as jt
+                    if not indexes:
+                        new_data[k] = jt.zeros((0, *v.shape[1:]), dtype=v.dtype)
+                    else:
+                        if jt_idx is None:
+                            jt_idx = jt.array(indexes, dtype='int32')
+                        new_data[k] = v[jt_idx]
                 elif isinstance(v, (str, list, tuple)):
                     new_data[k] = type(v)([v[i] for i in indexes])
                 elif hasattr(v, '__getitem__') and hasattr(v, 'cat'):

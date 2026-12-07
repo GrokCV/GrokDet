@@ -103,20 +103,20 @@ class StandardRoIHead(nn.Module):
                 roi_features, proposals, sample.img_shape, cfg)
         else:
             boxes, scores, labels = proposals, jt.zeros((0,)), jt.zeros((0,), dtype='int32')
-        original_boxes = boxes / scale
+        original_boxes = (boxes / scale).float32().stop_grad()
         instance_kwargs = dict(
-            bboxes=original_boxes.numpy(),
-            scores=scores.numpy(),
-            labels=labels.numpy().astype(np.int64))
+            bboxes=original_boxes,
+            scores=scores.float32().stop_grad(),
+            labels=labels.int64().stop_grad())
         if self.with_mask:
             mask_thr = float(cfg_get(cfg, 'mask_thr_binary', 0.5))
             if boxes.shape[0]:
                 roi_features = self.mask_roi_extractor(features, boxes, image_index)
                 masks = self.mask_head.paste(
                     roi_features, labels, original_boxes,
-                    sample.ori_shape, mask_thr).numpy()
+                    sample.ori_shape, mask_thr).stop_grad()
             else:
-                dtype = bool if mask_thr >= 0 else np.uint8
-                masks = np.empty((0, *sample.ori_shape[:2]), dtype=dtype)
+                dtype = 'bool' if mask_thr >= 0 else 'uint8'
+                masks = jt.zeros((0, *sample.ori_shape[:2]), dtype=dtype).stop_grad()
             instance_kwargs['masks'] = masks
         return InstanceData(**instance_kwargs)

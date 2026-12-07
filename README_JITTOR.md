@@ -26,7 +26,7 @@ python -m jittor.test.test_cuda
 Optional task dependencies:
 
 - **Panoptic FPN**: `pip install panopticapi`
-- **Multi-Object Tracking (MOT17)**: `pip install motmetrics lap scikit-learn pytest`
+- **Multi-Object Tracking (MOT17)**: `pip install motmetrics lap scikit-learn`
 
 ## 3. Select the Jittor Backend
 
@@ -74,7 +74,7 @@ GrokDet saves the model, optimizer, learning-rate scheduler, training counters, 
 
 ## 6. Detailed Guide
 
-For official reference weights, memory/precision tuning, segmentation details, MOT17 replay usage, regression tests, and benchmark records, see [docs/jittor.md](docs/jittor.md).
+For official reference weights, memory/precision tuning, segmentation details, MOT17 replay usage, and benchmark records, see [docs/jittor.md](docs/jittor.md).
 
 ## 7. Supported Algorithms
 

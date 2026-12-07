@@ -125,6 +125,8 @@ class DetLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         self.set_image(image)
+        if backends.NAME != 'pytorch':
+            instances = instances.numpy()
 
         if 'bboxes' in instances and instances.bboxes.sum() > 0:
             bboxes = instances.bboxes
@@ -565,6 +567,8 @@ class TrackLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         self.set_image(image)
+        if backends.NAME != 'pytorch':
+            instances = instances.numpy()
         classes = self.dataset_meta.get('classes', None)
 
         # get colors and texts
@@ -589,7 +593,9 @@ class TrackLocalVisualizer(Visualizer):
         # draw bboxes and texts
         if 'bboxes' in instances:
             # draw bboxes
-            bboxes = instances.bboxes.clone()
+            bboxes = (instances.bboxes.clone()
+                      if hasattr(instances.bboxes, 'clone')
+                      else instances.bboxes.copy())
             self.draw_bboxes(
                 bboxes,
                 edge_colors=colors,
@@ -600,7 +606,7 @@ class TrackLocalVisualizer(Visualizer):
                 positions = bboxes[:, :2] + self.line_width
                 areas = (bboxes[:, 3] - bboxes[:, 1]) * (
                     bboxes[:, 2] - bboxes[:, 0])
-                scales = _get_adaptive_scales(areas.cpu().numpy())
+                scales = _get_adaptive_scales(backends.to_numpy(areas))
                 for i, pos in enumerate(positions):
                     self.draw_texts(
                         texts[i],

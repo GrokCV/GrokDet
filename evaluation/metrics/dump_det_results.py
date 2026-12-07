@@ -36,10 +36,8 @@ class DumpDetResults(DumpResults):
                 pred = data_sample['pred_instances']
                 # encode mask to RLE
                 if 'masks' in pred:
-                    masks = pred['masks']
-                    masks = (backends.to_numpy(masks) if backends.NAME == 'jittor'
-                             else masks.numpy())
-                    pred['masks'] = encode_mask_results(masks)
+                    pred['masks'] = encode_mask_results(
+                        backends.to_numpy(pred['masks']))
             if 'pred_panoptic_seg' in data_sample:
                 warnings.warn(
                     'Panoptic segmentation map will not be compressed. '

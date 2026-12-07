@@ -57,7 +57,7 @@ GrokDet 的 Jittor 后端在 `models_jt/` 中与 PyTorch 后端（`models/`）�
 ### 依赖与当前边界
 
 ```bash
-pip install motmetrics lap scikit-learn pytest
+pip install motmetrics lap scikit-learn
 ```
 
 - **支持范围**：当前配置使用 `detector=None`，采用检测框回放模式（向每帧 `DetDataSample.pred_instances` 注入原图 `xyxy` 检测结果），验证范围为跟踪与 ReID 推理；端到端检测+跟踪与 YOLOX 尚未纳入验证，ReID 暂不包含训练分支与损失。
@@ -93,18 +93,6 @@ image = np.zeros((1, 3, 480, 640), dtype=np.uint8)
 with jt.no_grad():
     result = model.test_step(dict(inputs=[image], data_samples=[video]))
 print(result[0][0].pred_track_instances.instances_id.numpy())
-```
-
-### 回归测试
-
-无需模型权重、MOT17 数据集或 PyTorch（裁剪参考数据见 [tests/fixtures/README.md](../tests/fixtures/README.md)）：
-
-```bash
-export GROKDET_BACKEND=jittor
-# CPU
-python -m pytest -q tests/test_jittor_mot.py
-# CUDA
-python -c 'import jittor as jt; jt.flags.use_cuda = 1; import pytest; raise SystemExit(pytest.main(["-q", "tests/test_jittor_mot.py"]))'
 ```
 
 ### MOT17 half-val 评测记录

@@ -66,13 +66,13 @@ def predict(levels, samples, strides, cfg, norm_on_bbox: bool = False):
                 c_var = c_var[valid_idx]
 
             keep = batched_nms(b_var, s_var, c_var, iou_thr, max_num=max_per_img)
-            b = b_var[keep].numpy().astype(np.float32)
-            s = s_var[keep].numpy().astype(np.float32)
-            c = c_var[keep].numpy().astype(np.int64)
+            b = b_var[keep].float32().stop_grad()
+            s = s_var[keep].float32().stop_grad()
+            c = c_var[keep].int64().stop_grad()
         else:
-            b = np.empty((0, 4), np.float32)
-            s = np.empty(0, np.float32)
-            c = np.empty(0, np.int64)
+            b = jt.zeros((0, 4), dtype='float32').stop_grad()
+            s = jt.zeros((0,), dtype='float32').stop_grad()
+            c = jt.zeros((0,), dtype='int64').stop_grad()
 
         sample.pred_instances = InstanceData(bboxes=b, scores=s, labels=c)
     return samples

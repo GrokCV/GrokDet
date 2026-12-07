@@ -361,9 +361,7 @@ class CocoMetric(BaseMetric):
             # encode mask to RLE
             if 'masks' in pred:
                 masks = pred['masks']
-                if backends.is_tensor(masks) or (
-                        backends.NAME == 'jittor'
-                        and isinstance(masks, np.ndarray) and masks.ndim == 3):
+                if backends.is_tensor(masks):
                     masks = encode_mask_results(backends.to_numpy(masks))
                 result['masks'] = masks
             # some detectors use different scores for bbox and mask
