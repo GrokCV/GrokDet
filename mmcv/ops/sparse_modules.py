@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import sys
 from collections import OrderedDict
 from typing import Any, List, Optional, Union
 
@@ -95,8 +94,6 @@ class SparseSequential(SparseModule):
             for idx, module in enumerate(args):
                 self.add_module(str(idx), module)
         for name, module in kwargs.items():
-            if sys.version_info < (3, 6):
-                raise ValueError('kwargs only supported in py36+')
             if name in self._modules:
                 raise ValueError('name exists.')
             self.add_module(name, module)

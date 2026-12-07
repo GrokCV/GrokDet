@@ -128,7 +128,7 @@ GrokDet has also been tested successfully on an NVIDIA GeForce RTX 5090 with CUD
 
 ```bash
 pip install scipy pyyaml opencv-python pycocotools tqdm matplotlib \
-  future tensorboard rich termcolor addict yapf shapely terminaltables \
+  tensorboard rich termcolor addict yapf shapely terminaltables \
   fairscale jsonlines nltk pycocoevalcap transformers seaborn lap \
   motmetrics scikit-image ninja
 ```

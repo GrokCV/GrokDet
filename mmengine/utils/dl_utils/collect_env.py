@@ -51,8 +51,6 @@ def collect_env():
             - OpenCV (optional): OpenCV version.
             - MMENGINE: MMENGINE version.
     """
-    from distutils import errors
-
     env_info = OrderedDict()
     env_info['sys.platform'] = sys.platform
     env_info['Python'] = sys.version.replace('\n', '')
@@ -131,7 +129,10 @@ def collect_env():
             # object and after initialization, path to cl.exe is found.
             import locale
             import os
-            from distutils.ccompiler import new_compiler
+            try:
+                from setuptools._distutils.ccompiler import new_compiler
+            except ImportError:
+                from distutils.ccompiler import new_compiler
             ccompiler = new_compiler()
             ccompiler.initialize()
             cc = subprocess.check_output(
@@ -140,7 +141,7 @@ def collect_env():
                 sys.stdout.fileno()) or locale.getpreferredencoding()
             env_info['MSVC'] = cc.decode(encoding).partition('\n')[0].strip()
             env_info['GCC'] = 'n/a'
-    except (subprocess.CalledProcessError, errors.DistutilsPlatformError):
+    except (subprocess.CalledProcessError, ImportError, OSError):
         env_info['GCC'] = 'n/a'
     except io.UnsupportedOperation as e:
         # JupyterLab on Windows changes sys.stdout, which has no `fileno` attr
@@ -164,6 +165,6 @@ def collect_env():
     except ImportError:
         pass
 
-    env_info['MMEngine'] = mmengine.__version__
+    env_info['MMEngine'] = getattr(mmengine, '__version__', 'vendored')
 
     return env_info
