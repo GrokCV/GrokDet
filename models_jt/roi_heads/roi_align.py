@@ -3,7 +3,6 @@
 import math
 
 import jittor as jt
-import numpy as np
 from jittor import nn
 
 from ..ops.roi_align import roi_align
@@ -53,6 +52,5 @@ class SingleRoIExtractor(nn.Module):
 
         if not chunks:
             return jt.zeros((0, self.out_channels, out_h, out_w), dtype='float32')
-        order = jt.concat(order_parts).numpy()
-        inv_order = jt.array(np.argsort(order).astype(np.int32)).stop_grad()
-        return jt.concat(chunks, dim=0)[inv_order]
+        inv_order, _ = jt.argsort(jt.concat(order_parts))
+        return jt.concat(chunks, dim=0)[inv_order.stop_grad()]

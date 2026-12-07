@@ -1,6 +1,9 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 # Native Jittor port of GrokDet / MMDetection ByteTracker.
-import lap
+try:
+    import lap
+except ImportError:
+    lap = None
 import numpy as np
 
 from .base_tracker import BaseTracker, bbox_overlaps, cxcyah_to_xyxy
@@ -12,6 +15,9 @@ class ByteTracker(BaseTracker):
     def __init__(self, obj_score_thrs=None, init_track_thr=0.7,
                  weight_iou_with_det_scores=True, match_iou_thrs=None,
                  num_tentatives=3, **kwargs):
+        if lap is None:
+            raise RuntimeError(
+                'lap is not installed; install it with: pip install lap')
         super().__init__(**kwargs)
         self.obj_score_thrs = obj_score_thrs or dict(high=.6, low=.1)
         self.init_track_thr = init_track_thr

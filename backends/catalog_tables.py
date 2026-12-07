@@ -58,6 +58,7 @@ JITTOR_CATALOG_MODULES: Dict[str, str] = {
     'datasets.transforms': 'datasets.numpy_transforms',
     'models.detectors': 'models_jt.detectors',
     'models.mot': 'models_jt.mot',
+    'models.task_modules.tracking': 'models_jt.task_modules.tracking',
     'models.trackers': 'models_jt.trackers',
     'models.reid': 'models_jt.reid',
     'models.backbones': 'models_jt.backbones',

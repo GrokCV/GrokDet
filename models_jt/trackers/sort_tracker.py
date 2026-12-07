@@ -3,7 +3,10 @@
 import jittor as jt
 from jittor import nn
 import numpy as np
-from motmetrics.lap import linear_sum_assignment
+try:
+    from motmetrics.lap import linear_sum_assignment
+except ImportError:
+    linear_sum_assignment = None
 
 from .base_tracker import BaseTracker, bbox_overlaps, xyxy_to_cxcyah
 
@@ -15,6 +18,9 @@ class SORTTracker(BaseTracker):
                  reid=dict(num_samples=10, img_scale=(256, 128),
                            img_norm_cfg=None, match_score_thr=2.0), match_iou_thr=0.7,
                  num_tentatives=3, **kwargs):
+        if linear_sum_assignment is None:
+            raise RuntimeError(
+                'motmetrics is not installed; install it with: pip install motmetrics')
         super().__init__(**kwargs)
         self.obj_score_thr = obj_score_thr
         self.reid = reid

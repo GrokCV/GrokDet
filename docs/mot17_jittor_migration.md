@@ -57,7 +57,7 @@ print(result[0][0].pred_track_instances.instances_id.numpy())
 - DeepSORT 批量 `grid_sample` 复现整数框裁剪与双线性缩放，并处理图像和框的边界。
 - `models_jt/data_preprocessors/track_data_preprocessor.py`：序列张量的颜色转换、
   标准化、补边和元信息更新。
-- `utils/interpolate_tracklets.py`：原 ByteTrack 输出插值，补充空输入安全处理。
+- `models_jt/task_modules/tracking/{kalman_filter,interpolation}.py`：原生 Jittor 侧卡尔曼滤波与 ByteTrack 输出插值（通过 `models.task_modules.tracking` 显式目录解析），包含空输入安全处理。
 
 轨迹状态和线性分配保留 CPU NumPy/SciPy，实现不依赖 torch；这不是将所有
 卡尔曼与匈牙利计算搬到 GPU。非空 momentum 缓冲和 ReID 的自定义重归一化

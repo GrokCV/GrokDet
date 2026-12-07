@@ -9,9 +9,8 @@ except ImportError:
     class _TorchStub:
         Tensor = np.ndarray
     torch = _TorchStub()
-# from mmengine.structures import BaseDataElement, LabelData
-from mmengine.structures import BaseDataElement
-from mmengine.structures import LabelData
+import backends
+from mmengine.structures import BaseDataElement, LabelData
 
 def is_str(x):
     """Whether the input is an string instance.
@@ -128,7 +127,11 @@ class ReIDDataSample(BaseDataElement):
 
     @pred_feature.setter
     def pred_feature(self, value: Any):
-        self.set_field(value, '_pred_feature', dtype=torch.Tensor if torch is not None else object)
+        if not (backends.is_tensor(value) or isinstance(value, np.ndarray)):
+            raise TypeError(
+                'pred_feature must be a backend tensor or ndarray, '
+                f'but got {type(value)}')
+        self.set_field(value, '_pred_feature')
 
     @pred_feature.deleter
     def pred_feature(self):

@@ -8,6 +8,7 @@ from jittor import nn
 from ..ops.boxes import (anchor_targets, as_numpy, assign_boxes, box_overlaps,
                          encode_boxes, flatten_levels, regression_loss,
                          sample_indices, to_indices)
+from ..ops.roi_align import roi_align
 from .focal_loss import _binary_cross_entropy_with_logits
 
 # Compatibility aliases for shared box utilities.
@@ -154,32 +155,27 @@ def two_stage_loss(model, features, samples):
     return losses
 
 
-def crop_mask_targets(masks, boxes, matched, size):
+def crop_mask_targets(masks, boxes, matched, size) -> jt.Var:
     """Aligned adaptive average RoIAlign on constant ground-truth masks."""
-    if not len(boxes):
-        return np.empty((0, size, size), np.float32)
-    targets = []
-    height, width = masks.shape[-2:]
-    for box, match in zip(boxes, matched):
-        start_x, start_y, end_x, end_y = box - 0.5
-        box_width, box_height = end_x - start_x, end_y - start_y
-        count_x = max(1, int(np.ceil(box_width / size)))
-        count_y = max(1, int(np.ceil(box_height / size)))
-        x = start_x + (np.arange(size * count_x) + 0.5) * box_width / (size * count_x)
-        y = start_y + (np.arange(size * count_y) + 0.5) * box_height / (size * count_y)
-        grid_x, grid_y = np.meshgrid(x, y)
-        valid = (grid_x >= -1) & (grid_x <= width) & (grid_y >= -1) & (grid_y <= height)
-        grid_x = np.clip(grid_x, 0, width - 1)
-        grid_y = np.clip(grid_y, 0, height - 1)
-        x0, y0 = grid_x.astype(int), grid_y.astype(int)
-        x1, y1 = np.minimum(x0 + 1, width - 1), np.minimum(y0 + 1, height - 1)
-        lx, ly = grid_x - x0, grid_y - y0
-        mask = masks[match]
-        values = ((1 - ly) * ((1 - lx) * mask[y0, x0] + lx * mask[y0, x1]) +
-                  ly * ((1 - lx) * mask[y1, x0] + lx * mask[y1, x1])) * valid
-        values = values.reshape(size, count_y, size, count_x).mean(axis=(1, 3))
-        targets.append(values >= 0.5)
-    return np.asarray(targets, np.float32)
+    out_h, out_w = (int(size), int(size)) if isinstance(size, int) else (int(size[0]), int(size[1]))
+    num_boxes = len(boxes)
+    if not num_boxes:
+        return jt.zeros((0, out_h, out_w), dtype='float32').stop_grad()
+    boxes_np = np.asarray(boxes, dtype=np.float32)
+    matched_np = np.asarray(matched, dtype=np.int32)
+    masks_np = np.asarray(masks, dtype=np.float32)
+    chunks, order_parts = [], []
+    for gt_idx in np.unique(matched_np):
+        sel = np.flatnonzero(matched_np == gt_idx)
+        feat = jt.array(masks_np[gt_idx:gt_idx + 1][None]).stop_grad()
+        roi_boxes = jt.array(boxes_np[sel]).stop_grad()
+        pooled = roi_align(
+            feat, roi_boxes, output_size=(out_h, out_w),
+            spatial_scale=1.0, sampling_ratio=0, aligned=True)
+        chunks.append((pooled[:, 0] >= 0.5).float32())
+        order_parts.append(to_indices(sel))
+    inv_order, _ = jt.argsort(jt.concat(order_parts))
+    return jt.concat(chunks, dim=0)[inv_order.stop_grad()].stop_grad()
 
 
 def roi_loss(head, features, proposals, sample, image_index, cfg):
@@ -227,7 +223,7 @@ def roi_loss(head, features, proposals, sample, image_index, cfg):
         masks = padded_masks(sample)
         mask_target = crop_mask_targets(masks, proposals[positive], matched, cfg['mask_size'])
         losses['loss_mask'] = _binary_cross_entropy_with_logits(
-            mask_logits, jt.array(mask_target).stop_grad()).mean()
+            mask_logits, mask_target).mean()
     return losses
 
 

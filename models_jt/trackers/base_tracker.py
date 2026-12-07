@@ -6,39 +6,10 @@ import jittor as jt
 import numpy as np
 from mmengine.structures import InstanceData
 
-from utils.kalman_filter import KalmanFilter
-
-
-def as_numpy(value):
-    return value.numpy() if isinstance(value, jt.Var) else np.asarray(value)
-
-
-def xyxy_to_cxcyah(boxes):
-    x1, y1, x2, y2 = np.split(boxes, 4, axis=-1)
-    return np.concatenate(((x1 + x2) / 2, (y1 + y2) / 2,
-                           (x2 - x1) / (y2 - y1), y2 - y1), axis=-1)
-
-
-def cxcyah_to_xyxy(boxes):
-    cx, cy, a, h = np.split(boxes, 4, axis=-1)
-    w = a * h
-    return np.concatenate((cx - w / 2, cy - h / 2,
-                           cx + w / 2, cy + h / 2), axis=-1)
-
-
-def bbox_overlaps(boxes1, boxes2):
-    """IoU in Jittor; NumPy/SciPy retain the reference Kalman/LAP precision."""
-    if not len(boxes1) or not len(boxes2):
-        return np.zeros((len(boxes1), len(boxes2)), dtype=np.float32)
-    a, b = jt.array(boxes1).float32(), jt.array(boxes2).float32()
-    lt = jt.maximum(a[:, None, :2], b[None, :, :2])
-    rb = jt.minimum(a[:, None, 2:], b[None, :, 2:])
-    wh = jt.maximum(rb - lt, 0)
-    intersection = wh[:, :, 0] * wh[:, :, 1]
-    area_a = (a[:, 2] - a[:, 0]) * (a[:, 3] - a[:, 1])
-    area_b = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
-    return (intersection / jt.maximum(area_a[:, None] + area_b[None, :]
-                                      - intersection, 1e-6)).numpy()
+from utils.builder import build_taskutils
+from ..ops.boxes import (as_numpy, bbox_cxcyah_to_xyxy as cxcyah_to_xyxy,
+                         bbox_overlaps_jt as bbox_overlaps,
+                         bbox_xyxy_to_cxcyah as xyxy_to_cxcyah)
 
 
 @dataclass
@@ -58,11 +29,9 @@ class BaseTracker:
     def __init__(self, motion=None, num_frames_retain=10, momentums=None):
         if momentums:
             raise NotImplementedError('Nonempty momentum buffers are not part of the MOT17 port')
-        motion = dict(motion or {})
-        kind = motion.pop('type', 'KalmanFilter')
-        if kind != 'KalmanFilter':
-            raise ValueError(f'Unsupported motion model: {kind}')
-        self.kf = self.motion = KalmanFilter(**motion)
+        motion_cfg = dict(motion or {})
+        motion_cfg.setdefault('type', 'KalmanFilter')
+        self.kf = self.motion = build_taskutils(motion_cfg)
         self.num_frames_retain = num_frames_retain
         self.reset()
 

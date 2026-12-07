@@ -45,6 +45,37 @@ def bbox_cxcywh_to_xyxy(boxes):
     return np.concatenate(corners, axis=-1)
 
 
+def bbox_xyxy_to_cxcyah(boxes):
+    """Convert ``(x1, y1, x2, y2)`` boxes to ``(cx, cy, aspect_ratio, h)``."""
+    x1, y1, x2, y2 = np.split(boxes, 4, axis=-1)
+    return np.concatenate(((x1 + x2) / 2, (y1 + y2) / 2,
+                           (x2 - x1) / (y2 - y1), y2 - y1), axis=-1)
+
+
+def bbox_cxcyah_to_xyxy(boxes):
+    """Convert ``(cx, cy, aspect_ratio, h)`` boxes to ``(x1, y1, x2, y2)``."""
+    cx, cy, a, h = np.split(boxes, 4, axis=-1)
+    w = a * h
+    return np.concatenate((cx - w / 2, cy - h / 2,
+                           cx + w / 2, cy + h / 2), axis=-1)
+
+
+def bbox_overlaps_jt(boxes1, boxes2) -> np.ndarray:
+    """Compute pairwise IoU matrix in Jittor float32 and return a NumPy array."""
+    if not len(boxes1) or not len(boxes2):
+        return np.zeros((len(boxes1), len(boxes2)), dtype=np.float32)
+    a = boxes1.float32() if isinstance(boxes1, jt.Var) else jt.array(boxes1).float32()
+    b = boxes2.float32() if isinstance(boxes2, jt.Var) else jt.array(boxes2).float32()
+    lt = jt.maximum(a[:, None, :2], b[None, :, :2])
+    rb = jt.minimum(a[:, None, 2:], b[None, :, 2:])
+    wh = jt.maximum(rb - lt, 0)
+    intersection = wh[:, :, 0] * wh[:, :, 1]
+    area_a = (a[:, 2] - a[:, 0]) * (a[:, 3] - a[:, 1])
+    area_b = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+    union = jt.maximum(area_a[:, None] + area_b[None, :] - intersection, 1e-6)
+    return (intersection / union).numpy()
+
+
 def resolve_anchor_scales(anchor_cfg):
     """Resolve ``scales`` from an MMDetection ``AnchorGenerator`` config dict."""
     if 'scales' in anchor_cfg and anchor_cfg['scales'] is not None:

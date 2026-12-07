@@ -4,9 +4,9 @@ import numpy as np
 try:
     from sklearn.gaussian_process import GaussianProcessRegressor as GPR
     from sklearn.gaussian_process.kernels import RBF
-    HAS_SKIKIT_LEARN = True
+    HAS_SCIKIT_LEARN = True
 except ImportError:
-    HAS_SKIKIT_LEARN = False
+    HAS_SCIKIT_LEARN = False
 
 
 class InterpolateTracklets:
@@ -27,8 +27,9 @@ class InterpolateTracklets:
                  max_num_frames: int = 20,
                  use_gsi: bool = False,
                  smooth_tau: int = 10):
-        if not HAS_SKIKIT_LEARN:
-            raise RuntimeError('scikit-learn is not installed; install it with: pip install scikit-learn')
+        if not HAS_SCIKIT_LEARN:
+            raise RuntimeError(
+                'scikit-learn is not installed; install it with: pip install scikit-learn')
         self.min_num_frames = min_num_frames
         self.max_num_frames = max_num_frames
         self.use_gsi = use_gsi
@@ -38,28 +39,12 @@ class InterpolateTracklets:
                            track: np.ndarray,
                            track_id: int,
                            max_num_frames: int = 20) -> np.ndarray:
-        """Interpolate a track linearly to make the track more complete.
-
-        This function is proposed in
-        "ByteTrack: Multi-Object Tracking by Associating Every Detection Box."
-        `ByteTrack<https://arxiv.org/abs/2110.06864>`_.
-
-        Args:
-            track (ndarray): With shape (N, 7). Each row denotes
-                (frame_id, track_id, x1, y1, x2, y2, score).
-            max_num_frames (int, optional): The maximum disconnected length in
-                the track. Defaults to 20.
-
-        Returns:
-            ndarray: The interpolated track with shape (N, 7). Each row denotes
-                (frame_id, track_id, x1, y1, x2, y2, score)
-        """
+        """Interpolate a track linearly to make the track more complete."""
         assert (track[:, 1] == track_id).all(), \
             'The track id should not changed when interpolate a track.'
 
         frame_ids = track[:, 0]
         interpolated_track = np.zeros((0, 7))
-        # perform interpolation for the disconnected frames in the track.
         for i in np.where(np.diff(frame_ids) > 1)[0]:
             left_frame_id = frame_ids[i]
             right_frame_id = frame_ids[i + 1]
@@ -69,9 +54,8 @@ class InterpolateTracklets:
                 left_bbox = track[i, 2:6]
                 right_bbox = track[i + 1, 2:6]
 
-                # perform interpolation for two adjacent tracklets.
                 for j in range(1, num_disconnected_frames):
-                    cur_bbox = j / (num_disconnected_frames) * (
+                    cur_bbox = j / num_disconnected_frames * (
                         right_bbox - left_bbox) + left_bbox
                     cur_result = np.ones((7, ))
                     cur_result[0] = j + left_frame_id
@@ -81,29 +65,12 @@ class InterpolateTracklets:
                     interpolated_track = np.concatenate(
                         (interpolated_track, cur_result[None]), axis=0)
 
-        interpolated_track = np.concatenate((track, interpolated_track),
-                                            axis=0)
-        return interpolated_track
+        return np.concatenate((track, interpolated_track), axis=0)
 
     def gaussian_smoothed_interpolation(self,
                                         track: np.ndarray,
                                         smooth_tau: int = 10) -> np.ndarray:
-        """Gaussian-Smoothed Interpolation.
-
-        This function is proposed in
-        "StrongSORT: Make DeepSORT Great Again"
-        `StrongSORT<https://arxiv.org/abs/2202.13514>`_.
-
-        Args:
-            track (ndarray): With shape (N, 7). Each row denotes
-                (frame_id, track_id, x1, y1, x2, y2, score).
-            smooth_tau (int, optional): smoothing parameter in GSI.
-                Defaults to 10.
-
-        Returns:
-            ndarray: The interpolated tracks with shape (N, 7). Each row
-                denotes (frame_id, track_id, x1, y1, x2, y2, score)
-        """
+        """Gaussian-Smoothed Interpolation."""
         len_scale = np.clip(smooth_tau * np.log(smooth_tau**3 / len(track)),
                             smooth_tau**-1, smooth_tau**2)
         gpr = GPR(RBF(len_scale, 'fixed'))
@@ -127,21 +94,12 @@ class InterpolateTracklets:
         return np.array(gsi_track)
 
     def forward(self, pred_tracks: np.ndarray) -> np.ndarray:
-        """Forward function.
-
-        pred_tracks (ndarray): With shape (N, 7). Each row denotes
-            (frame_id, track_id, x1, y1, x2, y2, score).
-
-        Returns:
-            ndarray: The interpolated tracks with shape (N, 7). Each row
-            denotes (frame_id, track_id, x1, y1, x2, y2, score).
-        """
+        """Interpolate disconnected tracklets."""
         if len(pred_tracks) == 0:
             return pred_tracks.reshape(0, 7)
         max_track_id = int(np.max(pred_tracks[:, 1]))
         min_track_id = int(np.min(pred_tracks[:, 1]))
 
-        # perform interpolation for each track
         interpolated_tracks = []
         for track_id in range(min_track_id, max_track_id + 1):
             inds = pred_tracks[:, 1] == track_id
