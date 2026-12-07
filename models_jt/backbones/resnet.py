@@ -20,7 +20,12 @@ _OPENMMLAB_URLS = {
 
 
 class ResNet(nn.Module):
-    """Jittor ResNet backbone compatible with GrokDet/MMDet configs."""
+    """Jittor ResNet backbone backed by native ``jittor.models.resnet``.
+
+    Mounts stem and stage submodules directly on ``self`` so ``state_dict``
+    keys (``conv1.*``, ``bn1.*``, ``layer1.*``, ...) match PyTorch/MMDetection
+    1-to-1 without prefix remapping.
+    """
 
     def __init__(self,
                  depth: int = 50,
@@ -49,19 +54,25 @@ class ResNet(nn.Module):
         self.style = style
         self.init_cfg = init_cfg
 
-        self.net = _RESNET_BUILDERS[depth]()
-        if hasattr(self.net, 'fc'):
-            del self.net.fc
+        net = _RESNET_BUILDERS[depth]()
+        self.conv1 = net.conv1
+        self.bn1 = net.bn1
+        self.relu = net.relu
+        self.maxpool = net.maxpool
+        self.layer1 = net.layer1
+        self.layer2 = net.layer2
+        self.layer3 = net.layer3
+        self.layer4 = net.layer4
 
         if style == 'caffe' and depth >= 50:
-            for layer in (self.net.layer2, self.net.layer3, self.net.layer4):
+            for layer in (self.layer2, self.layer3, self.layer4):
                 layer[0].conv1.stride = (2, 2)
                 layer[0].conv2.stride = (1, 1)
 
         self.freeze()
 
     def freeze(self) -> None:
-        for mod in self.net.modules():
+        for mod in self.modules():
             if isinstance(mod, nn.BatchNorm):
                 if self.norm_eval:
                     # Jittor eval() also stops affine gradients; PyTorch
@@ -71,10 +82,9 @@ class ResNet(nn.Module):
                     mod.weight.stop_grad()
                     mod.bias.stop_grad()
         if self.frozen_stages >= 0:
-            self.net.conv1.eval()
-            self.net.bn1.eval()
-        stages = (self.net.layer1, self.net.layer2, self.net.layer3,
-                  self.net.layer4)
+            self.conv1.eval()
+            self.bn1.eval()
+        stages = (self.layer1, self.layer2, self.layer3, self.layer4)
         for i in range(min(self.frozen_stages, len(stages))):
             stages[i].eval()
 
@@ -89,29 +99,27 @@ class ResNet(nn.Module):
         checkpoint = self.init_cfg.get('checkpoint')
         if not checkpoint:
             return
+        expected = self.state_dict()
         if checkpoint.startswith('jittor://'):
             pretrained = _RESNET_BUILDERS[self.depth](pretrained=True)
-            if hasattr(pretrained, 'fc'):
-                del pretrained.fc
-            self.net.load_parameters(pretrained.state_dict())
+            weights = pretrained.state_dict()
+            self.load_parameters({key: weights[key] for key in expected})
             return
 
         weights = jt.load(_OPENMMLAB_URLS.get(checkpoint, checkpoint))
         weights = weights.get('state_dict', weights)
-        expected = self.net.state_dict()
         for name, param in expected.items():
             if name not in weights or tuple(weights[name].shape) != tuple(
                     param.shape):
                 raise ValueError(
                     f'Incompatible backbone checkpoint at {name}')
-        self.net.load_parameters({key: weights[key] for key in expected})
+        self.load_parameters({key: weights[key] for key in expected})
 
     def execute(self, x):
-        net = self.net
-        x = net.maxpool(net.relu(net.bn1(net.conv1(x))))
+        x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
         outs = []
-        for idx, stage in enumerate((net.layer1, net.layer2, net.layer3,
-                                     net.layer4)):
+        for idx, stage in enumerate((self.layer1, self.layer2, self.layer3,
+                                     self.layer4)):
             x = stage(x)
             if idx in self.out_indices:
                 outs.append(x)

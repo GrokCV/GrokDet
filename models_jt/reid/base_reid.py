@@ -49,8 +49,8 @@ class BaseReID(JtBaseModel):
         state = payload.get('state_dict', payload)
         expected, converted, used = self.state_dict(), {}, []
         for name, parameter in expected.items():
-            original = name.replace('backbone.net.', 'backbone.')
-            source = name if name in state else original
+            legacy = name.replace('backbone.', 'backbone.net.', 1)
+            source = name if name in state else legacy
             if source not in state or tuple(state[source].shape) != tuple(parameter.shape):
                 raise ValueError(f'Missing or incompatible ReID feature weight: {name}')
             converted[name] = state[source]

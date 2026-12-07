@@ -1,9 +1,11 @@
 import jittor as jt
 from jittor import nn
 
+from ..layers.conv_module import ConvModule
+
 
 class FPN(nn.Module):
-    """Feature Pyramid Network supporting both single-stage and two-stage configs."""
+    """Feature Pyramid Network matching ``models/necks/fpn.py`` state_dict layout."""
 
     def __init__(self,
                  in_channels,
@@ -13,6 +15,9 @@ class FPN(nn.Module):
                  end_level: int = -1,
                  add_extra_convs=False,
                  relu_before_extra_convs: bool = False,
+                 conv_cfg=None,
+                 norm_cfg=None,
+                 act_cfg=None,
                  upsample_cfg=None,
                  **kwargs) -> None:
         super().__init__()
@@ -36,8 +41,23 @@ class FPN(nn.Module):
         self.fpn_convs = nn.ModuleList()
 
         for i in range(self.start_level, self.backbone_end_level):
-            self.lateral_convs.append(nn.Conv(self.in_channels[i], self.out_channels, 1))
-            self.fpn_convs.append(nn.Conv(self.out_channels, self.out_channels, 3, padding=1))
+            self.lateral_convs.append(
+                ConvModule(
+                    self.in_channels[i],
+                    self.out_channels,
+                    1,
+                    conv_cfg=conv_cfg,
+                    norm_cfg=norm_cfg,
+                    act_cfg=act_cfg))
+            self.fpn_convs.append(
+                ConvModule(
+                    self.out_channels,
+                    self.out_channels,
+                    3,
+                    padding=1,
+                    conv_cfg=conv_cfg,
+                    norm_cfg=norm_cfg,
+                    act_cfg=act_cfg))
 
         extra_levels = self.num_outs - (self.backbone_end_level - self.start_level)
         if self.add_extra_convs and extra_levels >= 1:
@@ -47,13 +67,22 @@ class FPN(nn.Module):
                 else:
                     in_ch = self.out_channels
                 self.fpn_convs.append(
-                    nn.Conv(in_ch, self.out_channels, 3, stride=2, padding=1))
+                    ConvModule(
+                        in_ch,
+                        self.out_channels,
+                        3,
+                        stride=2,
+                        padding=1,
+                        conv_cfg=conv_cfg,
+                        norm_cfg=norm_cfg,
+                        act_cfg=act_cfg))
 
     def init_weights(self) -> None:
-        for conv in (*self.lateral_convs, *self.fpn_convs):
-            jt.init.xavier_uniform_(conv.weight)
-            if conv.bias is not None:
-                jt.init.constant_(conv.bias, 0.0)
+        for mod in self.modules():
+            if isinstance(mod, nn.Conv2d):
+                jt.init.xavier_uniform_(mod.weight)
+                if mod.bias is not None:
+                    jt.init.constant_(mod.bias, 0.0)
 
     def execute(self, inputs):
         assert len(inputs) == self.num_ins, (

@@ -7,37 +7,11 @@ from jittor import nn
 import numpy as np
 from mmengine.structures import InstanceData
 
-from utils.builder import build_loss
+from utils.builder import build_loss, build_taskutils
+from ..layers.conv_module import ConvModule
 from ..ops import batched_nms
-from ..ops.boxes import (anchor_targets, as_numpy, cfg_get, decode_boxes,
-                         flatten_levels, grid_priors, regression_loss,
-                         resolve_anchor_scales, to_indices)
-
-
-class _ConvBlock(nn.Module):
-    """Conv(+Norm)+ReLU preserving MMDetection ConvModule state_dict key names."""
-
-    def __init__(self, in_channels: int, out_channels: int, norm_cfg=None):
-        super().__init__()
-        use_bias = norm_cfg is None
-        self.conv = nn.Conv(in_channels, out_channels, 3, padding=1, bias=use_bias)
-        self.norm_name = None
-        if norm_cfg is not None:
-            norm_type = norm_cfg.get('type', 'GN')
-            if norm_type == 'GN':
-                self.gn = nn.GroupNorm(int(norm_cfg.get('num_groups', 32)), out_channels)
-                self.norm_name = 'gn'
-            elif norm_type == 'BN':
-                self.bn = nn.BatchNorm(out_channels)
-                self.norm_name = 'bn'
-            else:
-                raise ValueError(f'Unsupported norm_cfg type: {norm_type!r}')
-
-    def execute(self, x: jt.Var) -> jt.Var:
-        x = self.conv(x)
-        if self.norm_name is not None:
-            x = getattr(self, self.norm_name)(x)
-        return nn.relu(x)
+from ..ops.boxes import (anchor_targets, as_numpy, cfg_get, flatten_levels,
+                         to_indices)
 
 
 class RetinaHead(nn.Module):
@@ -74,27 +48,38 @@ class RetinaHead(nn.Module):
             type='FocalLoss', use_sigmoid=True, gamma=2.0, alpha=0.25, loss_weight=1.0)
         self.loss_bbox_cfg = loss_bbox or dict(type='L1Loss', loss_weight=1.0)
 
-        self.ratios = list(anchor_generator['ratios'])
-        self.scales = resolve_anchor_scales(anchor_generator)
-        self.strides = list(anchor_generator['strides'])
-        self.means = list(bbox_coder['target_means'])
-        self.stds = list(bbox_coder['target_stds'])
+        self.prior_generator = build_taskutils(anchor_generator)
+        self.bbox_coder = build_taskutils(bbox_coder)
+        self.ratios = self.prior_generator.ratios
+        self.scales = self.prior_generator.scales
+        self.strides = self.prior_generator.strides
+        self.means = self.bbox_coder.means
+        self.stds = self.bbox_coder.stds
         self.num_base_priors = len(self.ratios) * len(self.scales)
 
         self.cls_convs = nn.ModuleList([
-            _ConvBlock(self.in_channels if i == 0 else self.feat_channels,
-                       self.feat_channels, norm_cfg=norm_cfg)
+            ConvModule(
+                self.in_channels if i == 0 else self.feat_channels,
+                self.feat_channels,
+                3,
+                padding=1,
+                norm_cfg=norm_cfg)
             for i in range(self.stacked_convs)
         ])
         self.reg_convs = nn.ModuleList([
-            _ConvBlock(self.in_channels if i == 0 else self.feat_channels,
-                       self.feat_channels, norm_cfg=norm_cfg)
+            ConvModule(
+                self.in_channels if i == 0 else self.feat_channels,
+                self.feat_channels,
+                3,
+                padding=1,
+                norm_cfg=norm_cfg)
             for i in range(self.stacked_convs)
         ])
         head_in = self.feat_channels if self.stacked_convs > 0 else self.in_channels
-        self.retina_cls = nn.Conv(head_in, self.num_base_priors * self.num_classes, 3, padding=1)
-        self.retina_reg = nn.Conv(head_in, self.num_base_priors * 4, 3, padding=1)
+        self.retina_cls = nn.Conv2d(head_in, self.num_base_priors * self.num_classes, 3, padding=1)
+        self.retina_reg = nn.Conv2d(head_in, self.num_base_priors * 4, 3, padding=1)
         self.loss_cls = build_loss(loss_cls)
+        self.loss_bbox = build_loss(self.loss_bbox_cfg)
 
     def init_weights(self) -> None:
         for layer in self.modules():
@@ -139,8 +124,10 @@ class RetinaHead(nn.Module):
                 cls_losses.append(logits.sum() * 0.0)
             if len(positive):
                 reg_losses.append(
-                    regression_loss(deltas[to_indices(positive)], box_targets,
-                                    self.loss_bbox_cfg, normalizer))
+                    self.loss_bbox(
+                        deltas[to_indices(positive)],
+                        jt.array(box_targets).stop_grad(),
+                        avg_factor=normalizer))
             else:
                 reg_losses.append(deltas.sum() * 0.0)
         return dict(loss_cls=sum(cls_losses), loss_bbox=sum(reg_losses))
@@ -155,7 +142,7 @@ class RetinaHead(nn.Module):
 
         for image_index, sample in enumerate(samples):
             box_parts, score_parts, label_parts = [], [], []
-            for (logits, regression), stride in zip(levels, self.strides):
+            for level, (logits, regression) in enumerate(levels):
                 h, w = logits.shape[-2:]
                 probs = logits[image_index].transpose(1, 2, 0).reshape(-1).sigmoid()
                 candidates = jt.where(probs > score_thr)[0]
@@ -167,10 +154,10 @@ class RetinaHead(nn.Module):
                     candidates = candidates[order]
                 anchor_idx = candidates // self.num_classes
                 labels = candidates % self.num_classes
-                priors = grid_priors(h, w, stride, stride, (0, 0), self.ratios, self.scales)
+                priors = self.prior_generator.single_level_grid_priors((h, w), level)
                 deltas = regression[image_index].transpose(1, 2, 0).reshape(-1, 4)
-                boxes = decode_boxes(priors[anchor_idx], deltas[anchor_idx],
-                                     self.means, self.stds, sample.img_shape)
+                boxes = self.bbox_coder.decode(
+                    priors[anchor_idx], deltas[anchor_idx], max_shape=sample.img_shape)
                 widths = boxes[:, 2] - boxes[:, 0]
                 heights = boxes[:, 3] - boxes[:, 1]
                 valid = jt.where((widths > min_bbox_size) & (heights > min_bbox_size))[0]

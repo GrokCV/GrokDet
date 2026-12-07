@@ -58,4 +58,4 @@ python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py \
   - 启动前设置 `use_temp_allocator=0` 允许临时张量共享显存池。
   - 在配置 `env_cfg` 中设置 `cudnn_workspace_ratio=0` 限制 cuDNN 临时工作区。
   - 在 `optim_wrapper.clip_grad` 中开启 `per_tensor=True`（L2 裁剪逐张量归约，避免拼接全模型梯度导致峰值显存翻倍）。
-- **当前限制**：Jittor 后端目前支持单进程、FP32、无梯度累积训练；DINO 与 Grounding DINO 在内部按单图去 padding 尺寸进行前向与解码。
+- **训练特性**：Jittor 后端已支持基于 `jittor.dataset.Dataset` 的多进程数据加载、`accumulative_counts` 梯度累积、`AmpOptimWrapper`（映射 `jt.flags.amp_level`）、`mpirun` MPI 分布式训练，以及 DINO / Grounding DINO 带 `padding_mask` 与 `valid_ratios` 的批量前向。

@@ -1,20 +1,12 @@
-"""Jittor inference for the YOLACT heads in models/dense_heads/yolact_head.py."""
+"""Jittor YOLACT bbox/coeff head matching ``models/dense_heads/yolact_head.py``."""
 
 import jittor as jt
+import numpy as np
 from jittor import nn
 
-from ..ops.boxes import decode_boxes, grid_priors
-
-
-class HeadConv(nn.Module):
-    """Shared prediction convolution with the original checkpoint key names."""
-
-    def __init__(self, in_channels, out_channels):
-        super().__init__()
-        self.conv = nn.Conv(in_channels, out_channels, 3, padding=1)
-
-    def execute(self, feature):
-        return nn.relu(self.conv(feature))
+from utils.builder import build_loss, build_taskutils
+from ..layers.conv_module import ConvModule
+from ..ops.boxes import anchor_targets, as_numpy, flatten_levels, to_indices
 
 
 def fast_nms(boxes, scores, coeffs, cfg):
@@ -50,45 +42,96 @@ def fast_nms(boxes, scores, coeffs, cfg):
 class YOLACTHead(nn.Module):
     """Predict class logits, box offsets and prototype coefficients per anchor."""
 
-    def __init__(self, num_classes, in_channels, feat_channels, num_head_convs,
-                 num_protos, anchor_generator, bbox_coder, loss_cls=None,
-                 loss_bbox=None, use_ohem=None):
+    def __init__(self,
+                 num_classes: int,
+                 in_channels: int,
+                 feat_channels: int,
+                 num_head_convs: int,
+                 num_protos: int,
+                 anchor_generator: dict,
+                 bbox_coder: dict,
+                 loss_cls=None,
+                 loss_bbox=None,
+                 use_ohem=None,
+                 **kwargs) -> None:
         super().__init__()
-        self.loss_bbox_cfg = loss_bbox or dict(type='SmoothL1Loss', beta=1.0, loss_weight=1.5)
-        self.cls_channels = num_classes + 1
-        self.num_protos = num_protos
-        self.ratios = anchor_generator['ratios']
-        num_scales = anchor_generator['scales_per_octave']
-        self.scales = tuple(anchor_generator['octave_base_scale'] *
-                            2 ** (i / num_scales) for i in range(num_scales))
-        self.strides = anchor_generator['strides']
-        self.base_sizes = anchor_generator['base_sizes']
-        self.centers = anchor_generator['centers']
-        self.means = bbox_coder['target_means']
-        self.stds = bbox_coder['target_stds']
+        self.prior_generator = build_taskutils(anchor_generator)
+        self.bbox_coder = build_taskutils(bbox_coder)
+        self.loss_bbox = build_loss(
+            loss_bbox or dict(type='SmoothL1Loss', beta=1.0, loss_weight=1.5))
+
+        self.cls_channels = int(num_classes) + 1
+        self.num_protos = int(num_protos)
+        self.ratios = self.prior_generator.ratios
+        self.scales = self.prior_generator.scales
+        self.strides = self.prior_generator.strides
+        self.base_sizes = self.prior_generator.base_sizes
+        self.centers = self.prior_generator.centers
+        self.means = self.bbox_coder.means
+        self.stds = self.bbox_coder.stds
+
         num_anchors = len(self.ratios) * len(self.scales)
-        layers = [HeadConv(in_channels if i == 0 else feat_channels, feat_channels)
-                  for i in range(num_head_convs)]
-        self.head_convs = nn.ModuleList(layers)
-        self.conv_cls = nn.Conv(feat_channels, num_anchors * self.cls_channels, 3, padding=1)
-        self.conv_reg = nn.Conv(feat_channels, num_anchors * 4, 3, padding=1)
-        self.conv_coeff = nn.Conv(feat_channels, num_anchors * num_protos, 3, padding=1)
+        self.head_convs = nn.ModuleList([
+            ConvModule(
+                in_channels if i == 0 else feat_channels,
+                feat_channels,
+                3,
+                padding=1)
+            for i in range(num_head_convs)
+        ])
+        self.conv_cls = nn.Conv2d(feat_channels, num_anchors * self.cls_channels, 3, padding=1)
+        self.conv_reg = nn.Conv2d(feat_channels, num_anchors * 4, 3, padding=1)
+        self.conv_coeff = nn.Conv2d(feat_channels, num_anchors * self.num_protos, 3, padding=1)
 
     def execute(self, features):
         predictions = []
         for feature in features:
             for conv in self.head_convs:
                 feature = conv(feature)
-            predictions.append((self.conv_cls(feature), self.conv_reg(feature),
-                                self.conv_coeff(feature).tanh()))
+            predictions.append((
+                self.conv_cls(feature),
+                self.conv_reg(feature),
+                self.conv_coeff(feature).tanh()))
         return predictions
+
+    def loss(self, levels, samples, train_cfg):
+        targets = [
+            anchor_targets(self, levels, sample, train_cfg, yolact=True)
+            for sample in samples
+        ]
+        normalizer = sum(max(1, len(target[0])) for target in targets)
+        losses = dict(loss_cls=0, loss_bbox=0)
+        for image_index, (sample, target) in enumerate(zip(samples, targets)):
+            positive, negative, matched, box_targets = target
+            classes = as_numpy(sample.gt_instances.labels).astype(np.int32)
+            logits = flatten_levels(levels, image_index, 0, self.cls_channels)
+            deltas = flatten_levels(levels, image_index, 1, 4)
+            labels = np.full(logits.shape[0], self.cls_channels - 1, np.int32)
+            labels[positive] = classes[matched]
+            per_anchor = nn.cross_entropy_loss(logits, to_indices(labels), reduction='none')
+            negative_count = min(
+                len(negative),
+                train_cfg.get('neg_pos_ratio', 3) * len(positive)
+                if len(positive) else len(negative))
+            negative_loss = (
+                jt.topk(per_anchor[to_indices(negative)], negative_count)[0].sum()
+                if negative_count else logits.sum() * 0)
+            losses['loss_cls'] = losses['loss_cls'] + (
+                per_anchor[to_indices(positive)].sum() + negative_loss) / normalizer
+            if len(positive):
+                losses['loss_bbox'] = losses['loss_bbox'] + self.loss_bbox(
+                    deltas[to_indices(positive)],
+                    jt.array(box_targets).stop_grad(),
+                    avg_factor=normalizer)
+            else:
+                losses['loss_bbox'] = losses['loss_bbox'] + deltas.sum() * 0
+        return losses, targets
 
     def predict(self, levels, sample, image_index, cfg):
         score_parts, delta_parts, coeff_parts, prior_parts = [], [], [], []
-        for (logits, deltas, coeffs), stride, base_size, center in zip(
-                levels, self.strides, self.base_sizes, self.centers):
+        for level, (logits, deltas, coeffs) in enumerate(levels):
             h, w = logits.shape[-2:]
-            priors = grid_priors(h, w, stride, base_size, center, self.ratios, self.scales)
+            priors = self.prior_generator.single_level_grid_priors((h, w), level)
             logits = logits[image_index].transpose(1, 2, 0).reshape(-1, self.cls_channels)
             scores = nn.softmax(logits, dim=1)
             deltas = deltas[image_index].transpose(1, 2, 0).reshape(-1, 4)
@@ -102,6 +145,6 @@ class YOLACTHead(nn.Module):
             score_parts.append(scores)
             delta_parts.append(deltas)
             coeff_parts.append(coeffs)
-        boxes = decode_boxes(jt.concat(prior_parts), jt.concat(delta_parts),
-                             self.means, self.stds, sample.img_shape)
+        boxes = self.bbox_coder.decode(
+            jt.concat(prior_parts), jt.concat(delta_parts), max_shape=sample.img_shape)
         return fast_nms(boxes, jt.concat(score_parts), jt.concat(coeff_parts), cfg)

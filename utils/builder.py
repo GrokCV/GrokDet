@@ -30,10 +30,24 @@ def get_module_class(module_path: str, class_name: str) -> Type:
 
 
 def _resolve_basic_layer_class(layer_type: str) -> Optional[Type]:
-    """Resolve basic nn/mmcv layer class by type name (PyTorch backend)."""
+    """Resolve basic nn / ConvModule / Scale layer class by type name."""
     if not isinstance(layer_type, str) or not layer_type:
         return None
-    if backends.NAME != 'pytorch':
+
+    if backends.NAME == 'jittor':
+        import jittor.nn as jnn
+        import models_jt.layers as jt_layers
+
+        if hasattr(jt_layers, layer_type):
+            layer_cls = getattr(jt_layers, layer_type)
+            if isinstance(layer_cls, type) and issubclass(layer_cls, jnn.Module):
+                return layer_cls
+
+        if hasattr(jnn, layer_type):
+            layer_cls = getattr(jnn, layer_type)
+            if isinstance(layer_cls, type) and issubclass(layer_cls, jnn.Module):
+                return layer_cls
+
         return None
 
     import torch.nn as nn

@@ -3,7 +3,6 @@
 from backends.jittor_backend import JtBaseModel
 from utils.builder import build_backbone, build_head, build_neck
 
-from ..losses.segmentation_training import two_stage_loss
 from ..ops.boxes import cfg_get
 
 
@@ -45,6 +44,17 @@ class TwoStageDetector(JtBaseModel):
             feats = self.neck(feats)
         return feats
 
+    def loss(self, inputs, data_samples) -> dict:
+        if self.train_cfg is None:
+            raise ValueError(f'{type(self).__name__} training requires model.train_cfg')
+        features = self.extract_feat(inputs)
+        losses, proposals_list = self.rpn_head.loss_and_predict(
+            features, data_samples, self.train_cfg)
+        roi_losses = self.roi_head.loss(
+            features, proposals_list, data_samples, self.train_cfg['rcnn'])
+        losses.update(roi_losses)
+        return losses
+
     def predict_instances(self, features, samples):
         rpn_outputs = self.rpn_head(features)
         rpn_test_cfg = cfg_get(self.test_cfg, 'rpn')
@@ -61,11 +71,9 @@ class TwoStageDetector(JtBaseModel):
     def forward(self, inputs, data_samples=None, mode: str = 'tensor'):
         if mode not in ('tensor', 'predict', 'loss'):
             raise ValueError(f'Unknown mode {mode!r}')
-        features = self.extract_feat(inputs)
         if mode == 'loss':
-            if self.train_cfg is None:
-                raise ValueError(f'{type(self).__name__} training requires model.train_cfg')
-            return two_stage_loss(self, features, data_samples)
+            return self.loss(inputs, data_samples)
+        features = self.extract_feat(inputs)
         if mode == 'tensor':
             return self.rpn_head(features)
         instances = self.predict_instances(features, data_samples)

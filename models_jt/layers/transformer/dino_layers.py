@@ -28,41 +28,99 @@ def inverse_sigmoid(x: jt.Var, eps: float = 1e-5) -> jt.Var:
     return (jt.maximum(x, eps) / jt.maximum(1.0 - x, eps)).log()
 
 
-def prepare_pyramid(features, level_embed: jt.Var, num_feats: int = 128, temperature: float = 20.0):
-    """Flatten multi-level features and build unpadded reference points and proposals."""
-    values, positions, refs, proposals, shapes, valid_masks = [], [], [], [], [], []
-    for level, feature in enumerate(features):
-        batch, channels, height, width = feature.shape
-        if batch != 1:
-            raise ValueError('DINO feature pyramids are built for one unpadded image at a time')
+def _build_level_masks(features, data_samples, input_shape):
+    batch = features[0].shape[0]
+    if data_samples is None:
+        return [jt.zeros((batch, f.shape[2], f.shape[3]), dtype='bool').stop_grad() for f in features]
+    pad_h, pad_w = int(input_shape[0]), int(input_shape[1])
+    img_masks = np.ones((batch, 1, pad_h, pad_w), dtype=np.float32)
+    for i, sample in enumerate(data_samples):
+        h, w = sample.img_shape[:2]
+        img_masks[i, 0, :h, :w] = 0.0
+    img_masks_var = jt.array(img_masks).stop_grad()
+    level_masks = []
+    for feature in features:
+        h, w = feature.shape[2], feature.shape[3]
+        resized = nn.interpolate(img_masks_var, size=(h, w), mode='nearest')[:, 0]
+        level_masks.append((resized > 0.5).stop_grad())
+    return level_masks
+
+
+def prepare_pyramid(features, level_embed: jt.Var, num_feats: int = 128,
+                    temperature: float = 20.0, data_samples=None, input_shape=None):
+    """Flatten multi-level features for arbitrary batch size with padding masks & valid ratios."""
+    batch = features[0].shape[0]
+    if input_shape is None:
+        input_shape = (features[0].shape[2], features[0].shape[3])
+    level_masks = _build_level_masks(features, data_samples, input_shape)
+
+    values, positions, refs_2d, proposals, shapes, valid_masks, valid_ratios = [], [], [], [], [], [], []
+    flat_masks = []
+    for level, (feature, mask) in enumerate(zip(features, level_masks)):
+        _, channels, height, width = feature.shape
         shapes.append((height, width))
         values.append(feature.reshape((batch, channels, -1)).transpose(0, 2, 1))
-        y, x = jt.meshgrid(jt.arange(height).float32(), jt.arange(width).float32())
-        xy = jt.stack((x, y), dim=-1).reshape((1, -1, 2))
-        wh = jt.array([width, height]).float32()
+        flat_masks.append(mask.reshape((batch, -1)))
+
+        not_mask = (mask == 0).float32()
+        valid_h = not_mask[:, :, 0].sum(dim=1).maximum(1.0)
+        valid_w = not_mask[:, 0, :].sum(dim=1).maximum(1.0)
+        valid_ratios.append(jt.stack((valid_w / float(width), valid_h / float(height)), dim=-1))
+
+        y_embed = not_mask.cumsum(dim=1) / (valid_h[:, None, None] + 1e-6)
+        x_embed = not_mask.cumsum(dim=2) / (valid_w[:, None, None] + 1e-6)
+        xy_embed = jt.stack((x_embed, y_embed), dim=-1).reshape((batch, -1, 2))
         positions.append(
-            coordinate_encoding((xy + 1.0) / (wh + 1e-6), num_feats=num_feats, temperature=temperature)
+            coordinate_encoding(xy_embed, num_feats=num_feats, temperature=temperature)
             + level_embed[level])
-        ref = (xy + 0.5) / wh
-        refs.append(ref.unsqueeze(2))
-        size = jt.ones_like(ref) * (0.05 * (2 ** level))
-        box = jt.concat((ref, size), dim=-1)
-        # Derive valid mask in IEEE float32 so boundary rounding matches MMDetection across devices.
-        center_x = (np.arange(width, dtype=np.float32) + np.float32(0.5)) / np.float32(width)
-        center_y = (np.arange(height, dtype=np.float32) + np.float32(0.5)) / np.float32(height)
-        valid_x = (center_x > np.float32(0.01)) & (center_x < np.float32(0.99))
-        valid_y = (center_y > np.float32(0.01)) & (center_y < np.float32(0.99))
-        valid = jt.array((valid_y[:, None] & valid_x[None, :]).reshape(1, -1, 1)).stop_grad()
+
+        y_grid, x_grid = jt.meshgrid(
+            jt.arange(height).float32() + 0.5,
+            jt.arange(width).float32() + 0.5)
+        ref_x = x_grid[None, :, :] / valid_w[:, None, None]
+        ref_y = y_grid[None, :, :] / valid_h[:, None, None]
+        ref = jt.stack((ref_x, ref_y), dim=-1).reshape((batch, -1, 2))
+        refs_2d.append(ref)
+
+        # Proposal coordinates are normalized by full feature width/height (matching MMDet).
+        prop_x = (x_grid[None, :, :] / float(width)).broadcast((batch, height, width))
+        prop_y = (y_grid[None, :, :] / float(height)).broadcast((batch, height, width))
+        prop_xy = jt.stack((prop_x, prop_y), dim=-1).reshape((batch, -1, 2))
+        size = jt.ones_like(prop_xy) * (0.05 * (2 ** level))
+        box = jt.concat((prop_xy, size), dim=-1)
+        valid = (
+            (mask.reshape((batch, -1, 1)) == 0)
+            & (prop_xy[:, :, 0:1] > 0.01) & (prop_xy[:, :, 0:1] < 0.99)
+            & (prop_xy[:, :, 1:2] > 0.01) & (prop_xy[:, :, 1:2] < 0.99)
+        ).stop_grad()
         valid_masks.append(valid)
-        proposals.append(jt.where(valid, (box / (1.0 - box)).log(), float('inf')))
-    return (jt.concat(values, 1), jt.concat(positions, 1), shapes,
-            jt.concat(refs, 1), jt.concat(proposals, 1), jt.concat(valid_masks, 1))
+        safe_box = box.clamp(1e-4, 1.0 - 1e-4)
+        proposals.append(jt.where(valid, (safe_box / (1.0 - safe_box)).log(), float('inf')))
+
+    valid_ratios_var = jt.stack(valid_ratios, dim=1).stop_grad()  # (B, L, 2)
+    refs_all = jt.concat(refs_2d, dim=1)  # (B, sum_HW, 2)
+    refs = (refs_all[:, :, None, :] * valid_ratios_var[:, None, :, :]).stop_grad()
+    memory_mask = jt.concat(flat_masks, dim=1).stop_grad()
+    return (
+        jt.concat(values, 1),
+        jt.concat(positions, 1),
+        shapes,
+        refs,
+        jt.concat(proposals, 1),
+        jt.concat(valid_masks, 1),
+        valid_ratios_var,
+        memory_mask,
+    )
 
 
 def select_proposals(logits: jt.Var, box_logits: jt.Var, count: int = 900) -> jt.Var:
+    batch = logits.shape[0]
     count = min(int(count), logits.shape[1])
     _, indices = jt.topk(logits.max(dim=-1), count, dim=1)
-    return box_logits[:, indices[0], :].sigmoid()
+    if batch == 1:
+        return box_logits[:, indices[0], :].sigmoid()
+    batch_idx = jt.arange(batch)[:, None].broadcast((batch, count))
+    return box_logits[batch_idx, indices].sigmoid()
 
 
 def top_detections(scores: jt.Var, boxes: jt.Var, image_shape, scale_factor, count: int = 300):
@@ -112,10 +170,14 @@ class MultiScaleDeformableAttention(nn.Module):
                 * np.arange(1, self.num_points + 1)[None, None, :, None])
         self.sampling_offsets.bias.assign(jt.array(grid.astype(np.float32).reshape(-1)))
 
-    def execute(self, query: jt.Var, value: jt.Var, shapes, references: jt.Var) -> jt.Var:
+    def execute(self, query: jt.Var, value: jt.Var, shapes, references: jt.Var,
+                key_padding_mask=None) -> jt.Var:
         batch, queries, _ = query.shape
         heads, levels, points, depth = self.num_heads, self.num_levels, self.num_points, self.head_dim
-        values = self.value_proj(value).reshape((batch, -1, heads, depth))
+        values = self.value_proj(value)
+        if key_padding_mask is not None:
+            values = jt.where(key_padding_mask.unsqueeze(-1), 0.0, values)
+        values = values.reshape((batch, -1, heads, depth))
         offsets = self.sampling_offsets(query).reshape((batch, queries, heads, levels, points, 2))
         weights = self.attention_weights(query).reshape((batch, queries, heads, -1))
         weights = nn.softmax(weights, dim=-1).reshape((batch, queries, heads, levels, points))
@@ -223,8 +285,12 @@ class DeformableDetrTransformerEncoderLayer(nn.Module):
         self.ffn = FFN(embed_dims=embed_dims, feedforward_channels=feedforward_channels)
         self.norms = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(2)])
 
-    def execute(self, value: jt.Var, position: jt.Var, shapes, references: jt.Var) -> jt.Var:
-        x = self.norms[0](value + self.self_attn(value + position, value, shapes, references))
+    def execute(self, value: jt.Var, position: jt.Var, shapes, references: jt.Var,
+                key_padding_mask=None) -> jt.Var:
+        x = self.norms[0](
+            value + self.self_attn(
+                value + position, value, shapes, references,
+                key_padding_mask=key_padding_mask))
         return self.norms[1](self.ffn(x))
 
 
@@ -248,9 +314,10 @@ class DeformableDetrTransformerEncoder(nn.Module):
             for _ in range(int(num_layers))
         ])
 
-    def execute(self, x: jt.Var, position: jt.Var, shapes, references: jt.Var) -> jt.Var:
+    def execute(self, x: jt.Var, position: jt.Var, shapes, references: jt.Var,
+                key_padding_mask=None) -> jt.Var:
         for layer in self.layers:
-            x = layer(x, position, shapes, references)
+            x = layer(x, position, shapes, references, key_padding_mask=key_padding_mask)
         return x
 
 
@@ -266,10 +333,13 @@ class DinoTransformerDecoderLayer(nn.Module):
         self.ffn = FFN(embed_dims=embed_dims, feedforward_channels=feedforward_channels)
         self.norms = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(3)])
 
-    def execute(self, x: jt.Var, pos: jt.Var, memory: jt.Var, shapes, refs: jt.Var, mask=None) -> jt.Var:
+    def execute(self, x: jt.Var, pos: jt.Var, memory: jt.Var, shapes, refs: jt.Var,
+                mask=None, memory_mask=None) -> jt.Var:
         q = x + pos
         x = self.norms[0](x + self.self_attn(q, q, x, mask=mask))
-        x = self.norms[1](x + self.cross_attn(x + pos, memory, shapes, refs))
+        x = self.norms[1](
+            x + self.cross_attn(
+                x + pos, memory, shapes, refs, key_padding_mask=memory_mask))
         return self.norms[2](self.ffn(x))
 
 
@@ -293,11 +363,17 @@ class DinoTransformerDecoder(nn.Module):
         self.ref_point_head = RefPointHead(embed_dims=self.embed_dims)
         self.norm = nn.LayerNorm(self.embed_dims)
 
-    def execute(self, query: jt.Var, memory: jt.Var, shapes, boxes: jt.Var, bbox_head):
+    def execute(self, query: jt.Var, memory: jt.Var, shapes, boxes: jt.Var,
+                bbox_head, valid_ratios=None, memory_mask=None):
         num_feats = self.embed_dims // 2
+        ratios_4d = (
+            jt.concat((valid_ratios, valid_ratios), dim=-1)[:, None, :, :]
+            if valid_ratios is not None else None
+        )
         for i, layer in enumerate(self.layers):
             pos = self.ref_point_head(coordinate_encoding(boxes, num_feats=num_feats))
-            query = layer(query, pos, memory, shapes, boxes.unsqueeze(2))
+            refs = boxes.unsqueeze(2) * ratios_4d if ratios_4d is not None else boxes.unsqueeze(2)
+            query = layer(query, pos, memory, shapes, refs, memory_mask=memory_mask)
             if i + 1 < len(self.layers):
                 delta = bbox_head.reg_branches[i](query)
                 boxes = (delta + inverse_sigmoid(boxes, eps=1e-3)).sigmoid()

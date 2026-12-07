@@ -4,6 +4,8 @@ import jittor as jt
 from jittor import nn
 
 from ..layers.transformer.dino_layers import RegressionHead
+from ..losses.dino_criterion import DinoCriterion
+from .dino_head import DINOHead
 
 
 class ContrastiveEmbed(nn.Module):
@@ -17,7 +19,7 @@ class ContrastiveEmbed(nn.Module):
         return jt.matmul(features, text.permute(0, 2, 1)) * self.log_scale.exp()
 
 
-class GroundingDINOHead(nn.Module):
+class GroundingDINOHead(DINOHead):
     """Contrastive token-grounding and box-refinement branches for Grounding DINO."""
 
     def __init__(self,
@@ -25,8 +27,13 @@ class GroundingDINOHead(nn.Module):
                  embed_dims: int = 256,
                  num_pred_layer: int = 7,
                  contrastive_cfg=None,
+                 loss_cls=None,
+                 loss_bbox=None,
+                 loss_iou=None,
+                 train_cfg=None,
+                 dn_cfg=None,
                  **kwargs) -> None:
-        super().__init__()
+        nn.Module.__init__(self)
         contrastive_cfg = contrastive_cfg or {}
         self.num_classes = int(num_classes)
         self.embed_dims = int(embed_dims)
@@ -41,6 +48,11 @@ class GroundingDINOHead(nn.Module):
             RegressionHead(self.embed_dims)
             for _ in range(self.num_pred_layer)
         ])
+        head_cfg = dict(
+            loss_cls=loss_cls or {},
+            loss_bbox=loss_bbox or {},
+            loss_iou=loss_iou or {})
+        self.criterion = DinoCriterion(head_cfg, train_cfg, dn_cfg)
 
     def init_weights(self) -> None:
         for reg in self.reg_branches:

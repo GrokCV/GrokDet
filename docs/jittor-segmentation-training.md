@@ -6,10 +6,10 @@ GrokDet 的 Jittor 后端支持 **YOLACT**、**Mask R-CNN** 和 **Panoptic FPN**
 
 | 位置 | 用途 |
 |---|---|
-| `models_jt/ops/boxes.py`、`models_jt/ops/roi_align.py` | 统一的 Anchor 生成、框编解码、MaxIoU 分配、采样器与原生 C++/CUDA `RoIAlign` 算子 |
-| `models_jt/losses/segmentation_training.py` | 实例掩码目标、概率 BCE（对齐 PyTorch 饱和前反向行为）、YOLACT 原型及辅助分割损失、两阶段与 Panoptic FPN 语义损失 |
-| `models_jt/detectors/{two_stage,mask_rcnn,panoptic_fpn,yolact}.py` | 统一的两阶段与单阶段检测/分割框架，支持 `loss`、`predict`、`tensor` 模式 |
-| `models_jt/dense_heads/{rpn_head,yolact_head,yolact_protonet}.py`、`models_jt/roi_heads/standard_roi_head.py`、`models_jt/seg_heads/panoptic_fpn_head.py` | 与 PyTorch 同构的各分支头实现 |
+| `models_jt/task_modules/{prior_generators,coders,assigners,samplers}/` 与 `models_jt/ops/roi_align.py` | 与 PyTorch 同构的 `AnchorGenerator`、`DeltaXYWHBBoxCoder`、`MaxIoUAssigner`、`RandomSampler`/`PseudoSampler` 与原生 C++/CUDA `RoIAlign` 算子 |
+| `models_jt/losses/{l1_loss,cross_entropy_loss,focal_loss,iou_loss}.py` | 基于 `jittor.nn` 原生算子的 L1 / SmoothL1 / CrossEntropy / Focal / IoU 损失模块，由各 Head 直接组合调用 |
+| `models_jt/detectors/{two_stage,mask_rcnn,panoptic_fpn,yolact}.py` | 统一的两阶段与单阶段检测/分割框架，训练损失下沉回各分支 Head，支持 `loss`、`predict`、`tensor` 模式 |
+| `models_jt/dense_heads/{rpn_head,yolact_head,yolact_protonet}.py`、`models_jt/roi_heads/{bbox_heads,mask_heads,roi_extractors,standard_roi_head}`、`models_jt/seg_heads/{panoptic_fpn_head,panoptic_fusion_heads}` | 与 PyTorch 目录分层和参数命名对齐的各分支头实现，各自负责 `loss` 与 `predict` |
 | `datasets/numpy_transforms.py` | 全景与实例标注加载、图片和掩码同步缩放/翻转/裁剪 |
 | `models_jt/data_preprocessors/data_preprocessor.py` | 训练掩码与语义标签填充 |
 | `models_jt/backbones/resnet.py` | 支持 `frozen_stages` 与 `norm_eval`（仅冻结 BN 统计，不误停仿射参数梯度） |
@@ -51,4 +51,4 @@ python test.py configs/mask_rcnn/mask-rcnn_r50_fpn_1x_coco.py \
   /path/to/mask_rcnn_jittor.pkl --device cuda
 ```
 
-> Jittor 周期保存的完整检查点后缀沿用 `.pth`（内部为包含模型、优化器、调度器、消息记录及数据 RNG 状态的 pickle 文件，不能用 `torch.load` 读取）；纯模型转换产物通常使用 `.pkl`。当前 Jittor 后端限单进程、FP32、无梯度累积训练。
+> Jittor 周期保存的完整检查点使用原生 `jt.save` 写出（兼容 `.pth`/`.pkl` 后缀），`load_checkpoint` 可通过原生 `jt.load` 直接读取对齐键名的 PyTorch `.pth` 权重或 Jittor `.pkl`/`.pth` 检查点。支持多进程 DataLoader（`jittor.dataset.Dataset`）、梯度累积、原生 `AmpOptimWrapper`（`jt.flags.amp_level`）以及 MPI 分布式训练（`mpirun`）。

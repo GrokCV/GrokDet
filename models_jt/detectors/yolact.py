@@ -5,20 +5,23 @@ import numpy as np
 from mmengine.structures import InstanceData
 
 from utils.builder import build_head
-
 from .single_stage import SingleStageDetector
-from ..losses.segmentation_training import yolact_loss
 
 
 class YOLACT(SingleStageDetector):
-    """YOLACT prediction and tensor output for the Jittor backend."""
+    """YOLACT detector matching ``models/detectors/yolact.py``."""
 
     def __init__(self, backbone, neck, bbox_head, mask_head, test_cfg,
-                 data_preprocessor=None, train_cfg=None):
-        super().__init__(backbone=backbone, neck=neck, bbox_head=bbox_head,
-                         test_cfg=test_cfg, data_preprocessor=data_preprocessor)
+                 data_preprocessor=None, train_cfg=None, init_cfg=None):
+        super().__init__(
+            backbone=backbone,
+            neck=neck,
+            bbox_head=bbox_head,
+            train_cfg=train_cfg,
+            test_cfg=test_cfg,
+            data_preprocessor=data_preprocessor,
+            init_cfg=init_cfg)
         self.mask_head = build_head(mask_head)
-        self.train_cfg = train_cfg
 
     def forward(self, inputs, data_samples=None, mode='tensor'):
         if mode not in ('predict', 'tensor', 'loss'):
@@ -30,7 +33,10 @@ class YOLACT(SingleStageDetector):
         levels = self.bbox_head(features)
         prototypes = self.mask_head(features[0])
         if mode == 'loss':
-            return yolact_loss(self, features, levels, prototypes, data_samples)
+            losses, targets = self.bbox_head.loss(levels, data_samples, self.train_cfg)
+            losses.update(
+                self.mask_head.loss(features, prototypes, levels, targets, data_samples))
+            return losses
         if mode == 'tensor':
             return levels, prototypes
 

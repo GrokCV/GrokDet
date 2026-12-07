@@ -4,39 +4,11 @@ from jittor import nn
 import numpy as np
 
 from utils.builder import build_loss
+from ..layers.conv_module import ConvModule
+from ..layers.scale import Scale
 from .fcos_postprocess import predict as fcos_predict
 
 INF = 1e8
-
-
-def _make_norm(norm_cfg, channels):
-    if norm_cfg is None:
-        return None
-    norm_type = norm_cfg.get('type', 'GN')
-    if norm_type == 'GN':
-        num_groups = int(norm_cfg.get('num_groups', 32))
-        return nn.GroupNorm(num_groups, channels)
-    if norm_type == 'BN':
-        return nn.BatchNorm(channels)
-    raise ValueError(f'Unsupported norm_cfg type: {norm_type!r}')
-
-
-def _make_tower(in_channels, feat_channels, stacked_convs, norm_cfg):
-    layers = []
-    use_bias = norm_cfg is None
-    for i in range(stacked_convs):
-        layers.append(
-            nn.Conv(
-                in_channels if i == 0 else feat_channels,
-                feat_channels,
-                3,
-                padding=1,
-                bias=use_bias))
-        norm = _make_norm(norm_cfg, feat_channels)
-        if norm is not None:
-            layers.append(norm)
-        layers.append(nn.ReLU())
-    return nn.Sequential(*layers)
 
 
 def _grid(height, width, stride):
@@ -87,7 +59,7 @@ def _assign(points,
 
 
 class FCOSHead(nn.Module):
-    """Anchor-free FCOS head in native Jittor."""
+    """Anchor-free FCOS head matching ``models/dense_heads/fcos_head.py``."""
 
     def __init__(self,
                  num_classes: int,
@@ -101,6 +73,7 @@ class FCOSHead(nn.Module):
                  center_sample_radius: float = 1.5,
                  norm_on_bbox: bool = False,
                  centerness_on_reg: bool = False,
+                 conv_cfg=None,
                  norm_cfg=dict(type='GN', num_groups=32, requires_grad=True),
                  loss_cls=dict(
                      type='FocalLoss',
@@ -123,14 +96,34 @@ class FCOSHead(nn.Module):
         self.norm_on_bbox = bool(norm_on_bbox)
         self.centerness_on_reg = bool(centerness_on_reg)
 
-        self.cls_tower = _make_tower(in_channels, feat_channels, stacked_convs,
-                                     norm_cfg)
-        self.reg_tower = _make_tower(in_channels, feat_channels, stacked_convs,
-                                     norm_cfg)
-        self.cls = nn.Conv(feat_channels, self.num_classes, 3, padding=1)
-        self.reg = nn.Conv(feat_channels, 4, 3, padding=1)
-        self.center = nn.Conv(feat_channels, 1, 3, padding=1)
-        self.scales = jt.ones(len(self.strides))
+        self.cls_convs = nn.ModuleList([
+            ConvModule(
+                in_channels if i == 0 else feat_channels,
+                feat_channels,
+                3,
+                stride=1,
+                padding=1,
+                conv_cfg=conv_cfg,
+                norm_cfg=norm_cfg,
+                bias=(norm_cfg is None))
+            for i in range(stacked_convs)
+        ])
+        self.reg_convs = nn.ModuleList([
+            ConvModule(
+                in_channels if i == 0 else feat_channels,
+                feat_channels,
+                3,
+                stride=1,
+                padding=1,
+                conv_cfg=conv_cfg,
+                norm_cfg=norm_cfg,
+                bias=(norm_cfg is None))
+            for i in range(stacked_convs)
+        ])
+        self.conv_cls = nn.Conv2d(feat_channels, self.num_classes, 3, padding=1)
+        self.conv_reg = nn.Conv2d(feat_channels, 4, 3, padding=1)
+        self.conv_centerness = nn.Conv2d(feat_channels, 1, 3, padding=1)
+        self.scales = nn.ModuleList([Scale(1.0) for _ in self.strides])
 
         self.loss_cls = build_loss(loss_cls)
         self.loss_bbox = build_loss(loss_bbox)
@@ -140,25 +133,30 @@ class FCOSHead(nn.Module):
 
     def init_weights(self) -> None:
         for module in self.modules():
-            if isinstance(module, nn.Conv):
+            if isinstance(module, nn.Conv2d):
                 jt.init.gauss_(module.weight, std=0.01)
                 if module.bias is not None:
                     jt.init.constant_(module.bias, 0.0)
-        jt.init.constant_(self.cls.bias, math.log(0.01 / 0.99))
+        jt.init.constant_(self.conv_cls.bias, math.log(0.01 / 0.99))
 
     def execute(self, features):
         levels = []
-        for i, x in enumerate(features):
-            cls_feat = self.cls_tower(x)
-            reg_feat = self.reg_tower(x)
-            reg_raw = self.reg(reg_feat) * self.scales[i]
+        for x, scale in zip(features, self.scales):
+            cls_feat = x
+            reg_feat = x
+            for cls_layer in self.cls_convs:
+                cls_feat = cls_layer(cls_feat)
+            for reg_layer in self.reg_convs:
+                reg_feat = reg_layer(reg_feat)
+            reg_raw = scale(self.conv_reg(reg_feat))
             if self.norm_on_bbox:
                 reg_out = nn.relu(reg_raw)
             else:
                 # Clamp exponent to prevent inf/NaN overflow in early training.
                 reg_out = reg_raw.clamp(-20.0, 20.0).exp()
             center_feat = reg_feat if self.centerness_on_reg else cls_feat
-            levels.append((self.cls(cls_feat), reg_out, self.center(center_feat)))
+            levels.append(
+                (self.conv_cls(cls_feat), reg_out, self.conv_centerness(center_feat)))
         return levels
 
     def loss(self, levels, samples, train_cfg=None):

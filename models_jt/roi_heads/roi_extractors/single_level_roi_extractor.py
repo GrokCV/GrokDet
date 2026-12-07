@@ -5,7 +5,7 @@ import math
 import jittor as jt
 from jittor import nn
 
-from ..ops.roi_align import roi_align
+from ...ops.roi_align import roi_align
 
 
 class SingleRoIExtractor(nn.Module):

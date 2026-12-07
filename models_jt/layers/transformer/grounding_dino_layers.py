@@ -115,15 +115,18 @@ class GroundingDinoTransformerEncoder(nn.Module):
         ])
 
     def execute(self, vision: jt.Var, position: jt.Var, shapes, references: jt.Var,
-                text: jt.Var, position_ids: jt.Var, allowed: jt.Var):
+                text: jt.Var, position_ids: jt.Var, allowed: jt.Var,
+                key_padding_mask=None):
         half = self.embed_dims // 2
         freq = 10000.0 ** (jt.arange(half).float32() / float(half))
         phase = position_ids.float32().unsqueeze(-1) * (2.0 * math.pi) / freq
-        text_pos = jt.stack((phase.sin(), phase.cos()), dim=-1).reshape(1, -1, self.embed_dims)
+        text_pos = jt.stack((phase.sin(), phase.cos()), dim=-1).reshape(
+            position_ids.shape[0], -1, self.embed_dims)
         for i, layer in enumerate(self.layers):
             vision, text = self.fusion_layers[i](vision, text)
             text = self.text_layers[i](text, text_pos, allowed)
-            vision = layer(vision, position, shapes, references)
+            vision = layer(
+                vision, position, shapes, references, key_padding_mask=key_padding_mask)
         return vision, text
 
 
@@ -141,11 +144,18 @@ class GroundingDinoTransformerDecoderLayer(nn.Module):
         self.norms = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(4)])
 
     def execute(self, query: jt.Var, pos: jt.Var, memory: jt.Var, shapes,
-                reference: jt.Var, text: jt.Var, mask=None) -> jt.Var:
+                reference: jt.Var, text: jt.Var, mask=None,
+                valid_ratios=None, memory_mask=None) -> jt.Var:
         q = query + pos
         x = self.norms[0](query + self.self_attn(q, q, query, mask=mask))
         x = self.norms[1](x + self.cross_attn_text(x + pos, text, text))
-        x = self.norms[2](x + self.cross_attn(x + pos, memory, shapes, reference.unsqueeze(2)))
+        refs = reference.unsqueeze(2)
+        if valid_ratios is not None:
+            ratios_4d = jt.concat((valid_ratios, valid_ratios), dim=-1)[:, None, :, :]
+            refs = refs * ratios_4d
+        x = self.norms[2](
+            x + self.cross_attn(
+                x + pos, memory, shapes, refs, key_padding_mask=memory_mask))
         return self.norms[3](self.ffn(x))
 
 
@@ -172,12 +182,14 @@ class GroundingDinoTransformerDecoder(nn.Module):
         self.norm = nn.LayerNorm(self.embed_dims)
 
     def execute(self, query: jt.Var, memory: jt.Var, shapes, reference: jt.Var,
-                text: jt.Var, bbox_head):
+                text: jt.Var, bbox_head, valid_ratios=None, memory_mask=None):
         num_feats = self.embed_dims // 2
         reg = bbox_head.reg_branches
         for i, layer in enumerate(self.layers):
             query_pos = self.ref_point_head(coordinate_encoding(reference, num_feats=num_feats))
-            query = layer(query, query_pos, memory, shapes, reference, text)
+            query = layer(
+                query, query_pos, memory, shapes, reference, text,
+                valid_ratios=valid_ratios, memory_mask=memory_mask)
             if i + 1 < len(self.layers):
                 reference = (reg[i](query) + inverse_sigmoid(reference, eps=1e-3)).sigmoid()
         hidden = self.norm(query)

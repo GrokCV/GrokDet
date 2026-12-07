@@ -2,25 +2,20 @@ import jittor as jt
 from jittor import nn
 
 
-def _binary_cross_entropy_with_logits(logits: jt.Var, target: jt.Var) -> jt.Var:
-    shift = (-logits).maximum(0)
-    return (1 - target) * logits + shift + (
-        (-shift).exp() + (-logits - shift).exp()).log()
-
-
 def sigmoid_focal_loss(pred: jt.Var,
                        hot_target: jt.Var,
                        gamma: float = 2.0,
                        alpha: float = 0.25,
                        loss_weight: float = 1.0,
                        avg_factor: float = 1.0) -> jt.Var:
-    """Compute sigmoid focal loss against dense binary/multi-hot targets."""
+    """Compute sigmoid focal loss using native ``nn.binary_cross_entropy_with_logits``."""
     prob = pred.sigmoid()
     pt = hot_target * prob + (1.0 - hot_target) * (1.0 - prob)
     focal_weight = (alpha * hot_target + (1.0 - alpha) * (1.0 - hot_target)) * (
         (1.0 - pt) ** gamma)
-    loss = _binary_cross_entropy_with_logits(pred, hot_target) * focal_weight
-    return loss_weight * loss.sum() / max(float(avg_factor), 1.0)
+    loss_sum = nn.binary_cross_entropy_with_logits(
+        pred, hot_target, weight=focal_weight, size_average=False)
+    return loss_weight * loss_sum / max(float(avg_factor), 1.0)
 
 
 class FocalLoss(nn.Module):

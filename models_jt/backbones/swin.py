@@ -16,8 +16,7 @@ def _window_partition(x: jt.Var, window_size: int) -> jt.Var:
 
 
 def _cyclic_shift(x: jt.Var, shift: int) -> jt.Var:
-    x = jt.concat((x[:, -shift:], x[:, :-shift]), dim=1)
-    return jt.concat((x[:, :, -shift:], x[:, :, :-shift]), dim=2)
+    return jt.roll(x, shifts=(shift, shift), dims=(1, 2))
 
 
 def _pad_nhwc(x: jt.Var, multiple: int) -> jt.Var:

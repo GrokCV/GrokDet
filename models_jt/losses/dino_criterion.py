@@ -152,8 +152,9 @@ class DinoCriterion:
 
 
 def decoder_losses(model, memory: jt.Var, shapes, logits: jt.Var, box_logits: jt.Var,
-                   target: Targets, batch, text=None):
-    criterion = model.criterion
+                   target: Targets, batch, text=None, criterion=None,
+                   valid_ratios=None, memory_mask=None):
+    criterion = criterion or model.bbox_head.criterion
     largest, groups, _ = batch
     count = min(model.query_embedding.weight.shape[0], logits.shape[1])
     _, indices = jt.topk(logits.max(dim=-1), count, dim=1)
@@ -175,13 +176,20 @@ def decoder_losses(model, memory: jt.Var, shapes, logits: jt.Var, box_logits: jt
         query = query + model.dn_query_generator.label_embedding.weight[0, 0] * 0.0
 
     num_feats = model.embed_dims // 2
+    ratios_4d = (
+        jt.concat((valid_ratios, valid_ratios), dim=-1)[:, None, :, :]
+        if valid_ratios is not None else None
+    )
     for i, layer in enumerate(model.decoder.layers):
         geometry = reference.detach()
         pos = model.decoder.ref_point_head(coordinate_encoding(geometry, num_feats=num_feats))
         if text is None:
-            query = layer(query, pos, memory, shapes, geometry.unsqueeze(2), mask=mask)
+            refs = geometry.unsqueeze(2) * ratios_4d if ratios_4d is not None else geometry.unsqueeze(2)
+            query = layer(query, pos, memory, shapes, refs, mask=mask, memory_mask=memory_mask)
         else:
-            query = layer(query, pos, memory, shapes, geometry, text, mask=mask)
+            query = layer(
+                query, pos, memory, shapes, geometry, text, mask=mask,
+                valid_ratios=valid_ratios, memory_mask=memory_mask)
         hidden = model.decoder.norm(query)
         classifier = model.bbox_head.cls_branches[i]
         cls = (classifier(hidden) if text is None else classifier(hidden, text))[0]

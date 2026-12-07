@@ -1,19 +1,21 @@
 """Jittor backend implementation for GrokDet.
 
 Provides native Jittor counterparts for the framework primitives required by
-GrokDet's lightweight runtime: BaseModel, DataLoader, OptimWrapper, Checkpoint,
-MPI distributed helpers, and hook construction.
+GrokDet's lightweight runtime: BaseModel, multiprocess DataLoader backed by
+``jittor.dataset.Dataset``, OptimWrapper (with gradient accumulation & native
+AMP), native ``jt.save``/``jt.load`` Checkpoint, and MPI distributed helpers.
 """
 
-from contextlib import contextmanager
 import os
 import pickle
 import random
+import re
 import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import jittor as jt
 import jittor.nn as jnn
+from jittor.dataset import Dataset as JtDataset
 import numpy as np
 
 from .catalog_tables import JITTOR_CATALOG_MODULES
@@ -186,8 +188,33 @@ def default_collate(batch: List[Dict]) -> Dict:
     return {key: [d[key] for d in batch] for key in elem}
 
 
+class _JtBatchDataset(JtDataset):
+    """Native ``jittor.dataset.Dataset`` running per-batch fetch + collate in workers."""
+
+    def __init__(self, dataset, batch_indices: List[List[int]], collate_fn,
+                 num_workers: int) -> None:
+        super().__init__(
+            batch_size=1,
+            shuffle=False,
+            drop_last=False,
+            num_workers=num_workers,
+            keep_numpy_array=True)
+        self._source_dataset = dataset
+        self._batch_indices = batch_indices
+        self._collate_fn = collate_fn
+        self.total_len = len(batch_indices)
+
+    def __getitem__(self, batch_idx: int):
+        indices = self._batch_indices[batch_idx]
+        samples = [self._source_dataset[i] for i in indices]
+        return self._collate_fn(samples)
+
+    def collate_batch(self, batch):
+        return batch[0]
+
+
 class JtDataLoader:
-    """Lightweight DataLoader for Jittor compatible with GrokDet samplers."""
+    """DataLoader for Jittor supporting GrokDet samplers and native multiprocess workers."""
 
     def __init__(self,
                  dataset,
@@ -206,12 +233,12 @@ class JtDataLoader:
         self.batch_sampler = batch_sampler
         self.drop_last = bool(drop_last)
         self.collate_fn = collate_fn or default_collate
-        self.num_workers = int(num_workers)
+        self.num_workers = max(0, int(num_workers))
 
     def _iter_batches(self):
         if self.batch_sampler is not None:
             for indices in self.batch_sampler:
-                yield indices
+                yield list(indices)
             return
 
         if self.sampler is not None:
@@ -230,10 +257,43 @@ class JtDataLoader:
         if batch and not self.drop_last:
             yield batch
 
+    def _is_infinite(self) -> bool:
+        sampler = self.batch_sampler.sampler if self.batch_sampler is not None else self.sampler
+        return sampler is not None and type(sampler).__name__ == 'InfiniteSampler'
+
     def __iter__(self):
-        for batch_indices in self._iter_batches():
-            samples = [self.dataset[i] for i in batch_indices]
-            yield self.collate_fn(samples)
+        if self.num_workers <= 0:
+            for batch_indices in self._iter_batches():
+                samples = [self.dataset[i] for i in batch_indices]
+                yield self.collate_fn(samples)
+            return
+
+        if not self._is_infinite():
+            all_batches = list(self._iter_batches())
+            if not all_batches:
+                return
+            workers = min(self.num_workers, len(all_batches))
+            loader = _JtBatchDataset(
+                self.dataset, all_batches, self.collate_fn, num_workers=workers)
+            yield from loader
+            return
+
+        # For InfiniteSampler, prefetch bounded windows in native Jittor workers.
+        chunk_size = max(32, self.num_workers * 16)
+        batch_iter = self._iter_batches()
+        while True:
+            chunk = []
+            for _ in range(chunk_size):
+                try:
+                    chunk.append(next(batch_iter))
+                except StopIteration:
+                    break
+            if not chunk:
+                return
+            workers = min(self.num_workers, len(chunk))
+            loader = _JtBatchDataset(
+                self.dataset, chunk, self.collate_fn, num_workers=workers)
+            yield from loader
 
     def __len__(self) -> int:
         if self.batch_sampler is not None:
@@ -374,13 +434,15 @@ class JtOptimWrapper:
     def __init__(self,
                  optimizer,
                  clip_grad: Optional[Dict[str, Any]] = None,
-                 accumulative_counts: int = 1) -> None:
+                 accumulative_counts: int = 1,
+                 amp_level: int = 0) -> None:
         self.optimizer = optimizer
         self.clip_grad = clip_grad
-        if accumulative_counts != 1:
-            raise NotImplementedError("Jittor gradient accumulation is unsupported")
+        self.accumulative_counts = max(1, int(accumulative_counts))
+        self.amp_level = int(amp_level)
         self._inner_count = 0
         self._max_counts = -1
+        self._accum_step = 0
 
     @property
     def param_groups(self):
@@ -389,6 +451,7 @@ class JtOptimWrapper:
     def initialize_count_status(self, model, init_counts: int, max_counts: int) -> None:
         self._inner_count = int(init_counts)
         self._max_counts = int(max_counts)
+        self._accum_step = 0
 
     def set_lr(self, lrs: List[float]) -> None:
         if lrs:
@@ -403,38 +466,62 @@ class JtOptimWrapper:
         ]
         return {'lr': lrs}
 
+    def _clip_gradients(self) -> None:
+        if self.clip_grad is None:
+            return
+        max_norm = float(self.clip_grad.get('max_norm', 35.0))
+        norm_type = float(self.clip_grad.get('norm_type', 2.0))
+        if self.clip_grad.get('per_tensor', False) and norm_type == 2.:
+            # Reduce each gradient to one scalar, then scale every group
+            # with the same global L2 coefficient. Native clip_grad_norm
+            # materializes a concatenation as large as the entire model.
+            grads = [
+                g for group in self.optimizer.param_groups
+                for p, g in zip(group['params'], group['grads'])
+                if not p.is_stop_grad()
+            ]
+            if grads:
+                squared_norms = jt.stack([(g * g).sum() for g in grads])
+                total_norm = squared_norms.sum().sqrt()
+                coefficient = jt.minimum(max_norm / (total_norm + 1e-6), 1.)
+                for grad in grads:
+                    grad.update(grad * coefficient)
+        else:
+            self.optimizer.clip_grad_norm(max_norm, norm_type)
+
     def update_params(self, loss: jt.Var) -> None:
         self._inner_count += 1
-        if self.clip_grad is not None:
-            self.optimizer.zero_grad()
-            self.optimizer.backward(loss)
-            max_norm = float(self.clip_grad.get('max_norm', 35.0))
-            norm_type = float(self.clip_grad.get('norm_type', 2.0))
-            if self.clip_grad.get('per_tensor', False) and norm_type == 2.:
-                # Reduce each gradient to one scalar, then scale every group
-                # with the same global L2 coefficient. Native clip_grad_norm
-                # materializes a concatenation as large as the entire model.
-                grads = [g for group in self.optimizer.param_groups
-                         for p, g in zip(group['params'], group['grads']) if not p.is_stop_grad()]
-                if grads:
-                    squared_norms = jt.stack([(g * g).sum() for g in grads])
-                    total_norm = squared_norms.sum().sqrt()
-                    coefficient = jt.minimum(max_norm / (total_norm + 1e-6), 1.)
-                    for grad in grads:
-                        grad.update(grad * coefficient)
+        if self.accumulative_counts == 1:
+            if self.clip_grad is not None:
+                self.optimizer.zero_grad()
+                self.optimizer.backward(loss)
+                self._clip_gradients()
+                self.optimizer.step()
             else:
-                self.optimizer.clip_grad_norm(max_norm, norm_type)
+                self.optimizer.step(loss)
+            return
+
+        if self._accum_step == 0:
+            self.optimizer.zero_grad()
+        self.optimizer.backward(loss / float(self.accumulative_counts))
+        self._accum_step += 1
+        should_step = (
+            self._accum_step >= self.accumulative_counts
+            or (self._max_counts > 0 and self._inner_count >= self._max_counts)
+        )
+        if should_step:
+            self._clip_gradients()
             self.optimizer.step()
-        else:
-            self.optimizer.step(loss)
+            self._accum_step = 0
 
     def state_dict(self) -> Dict[str, Any]:
         opt_state = self.optimizer.state_dict()
         defaults = opt_state['defaults'].copy()
-        defaults['param_groups'] = [{k: v for k, v in group.items() if k not in ('params', 'grads')}
-                                    for group in defaults['param_groups']]
+        defaults['param_groups'] = [
+            {k: v for k, v in group.items() if k not in ('params', 'grads')}
+            for group in defaults['param_groups']
+        ]
         opt_state = dict(defaults=defaults)
-        # Convert any jt.Var inside optimizer state to numpy for portable pickle
         return {
             'optimizer': _vars_to_numpy(opt_state),
             'lr': [float(g.get('lr', self.optimizer.lr)) for g in self.optimizer.param_groups],
@@ -462,9 +549,11 @@ def _build_param_groups(model: jt.Module,
     # MMEngine resolves overlapping keys by length, with lexical order breaking ties.
     custom_keys = sorted(custom, key=lambda key: (-len(key), key))
 
-    norm_params = {id(p) for module in model.modules()
-                   if isinstance(module, (jnn.BatchNorm, jnn.GroupNorm))
-                   for p in module.parameters()}
+    norm_params = {
+        id(p) for module in model.modules()
+        if isinstance(module, (jnn.BatchNorm, jnn.GroupNorm, jnn.LayerNorm))
+        for p in module.parameters()
+    }
     groups_map: Dict[Tuple[float, float], List[jt.Var]] = {}
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -483,18 +572,29 @@ def _build_param_groups(model: jt.Module,
         key = (base_lr * lr_mult, base_wd * wd_mult)
         groups_map.setdefault(key, []).append(param)
 
-    param_groups = []
-    for (lr, wd), params in groups_map.items():
-        param_groups.append({'params': params, 'lr': lr, 'weight_decay': wd})
-    return param_groups
+    return [
+        {'params': params, 'lr': lr, 'weight_decay': wd}
+        for (lr, wd), params in groups_map.items()
+    ]
 
 
 def build_optim_wrapper(model: jt.Module,
                         optim_wrapper_cfg: Dict[str, Any],
                         logger=None) -> JtOptimWrapper:
     cfg = optim_wrapper_cfg.copy()
-    if cfg.pop('type', 'OptimWrapper') != 'OptimWrapper':
-        raise NotImplementedError('Jittor backend currently supports FP32 OptimWrapper only.')
+    wrapper_type = cfg.pop('type', 'OptimWrapper')
+    if wrapper_type not in ('OptimWrapper', 'AmpOptimWrapper'):
+        raise NotImplementedError(
+            f'Unsupported Jittor optim_wrapper type {wrapper_type!r}. '
+            'Supported: OptimWrapper, AmpOptimWrapper.')
+
+    amp_level = 0
+    if wrapper_type == 'AmpOptimWrapper':
+        amp_level = int(cfg.pop('amp_level', 3))
+        jt.flags.amp_level = amp_level
+        cfg.pop('loss_scale', None)
+        cfg.pop('dtype', None)
+
     optimizer_cfg = cfg.pop('optimizer', None)
     if not isinstance(optimizer_cfg, dict):
         raise ValueError('optim_wrapper.optimizer must be a dict.')
@@ -524,9 +624,12 @@ def build_optim_wrapper(model: jt.Module,
     wrapper = JtOptimWrapper(
         optimizer=optimizer,
         clip_grad=clip_grad,
-        accumulative_counts=accumulative_counts)
+        accumulative_counts=accumulative_counts,
+        amp_level=amp_level)
     if logger is not None:
-        logger.info(f'Using JtOptimWrapper({opt_type}) for training')
+        amp_note = f', amp_level={amp_level}' if amp_level else ''
+        acc_note = f', accum={accumulative_counts}' if accumulative_counts > 1 else ''
+        logger.info(f'Using JtOptimWrapper({opt_type}{amp_note}{acc_note}) for training')
     return wrapper
 
 
@@ -540,6 +643,22 @@ def _vars_to_numpy(obj: Any) -> Any:
     if isinstance(obj, tuple):
         return tuple(_vars_to_numpy(v) for v in obj)
     return obj
+
+
+def _normalize_legacy_key(key: str, expected_keys: set) -> str:
+    """Adapt legacy Jittor checkpoint keys to the aligned PyTorch key layout."""
+    if key in expected_keys:
+        return key
+    candidate = key
+    if candidate.startswith('backbone.net.'):
+        candidate = 'backbone.' + candidate[len('backbone.net.'):]
+    candidate = re.sub(
+        r'^(neck\.(?:fpn|lateral)_convs\.\d+)\.(weight|bias)$',
+        r'\1.conv.\2',
+        candidate)
+    if candidate in expected_keys:
+        return candidate
+    return key
 
 
 def save_checkpoint(model: jt.Module,
@@ -557,13 +676,12 @@ def save_checkpoint(model: jt.Module,
                     before_save_callback=None) -> None:
     from runtime.checkpoint import scheduler_state_dict
 
-    state_dict = {
-        k: v.numpy() if isinstance(v, jt.Var) else v
-        for k, v in model.state_dict().items()
-    }
-    optimizer_state = optim_wrapper.state_dict() if save_optimizer and optim_wrapper is not None else None
+    optimizer_state = (
+        optim_wrapper.state_dict()
+        if save_optimizer and optim_wrapper is not None else None
+    )
     checkpoint = {
-        'state_dict': state_dict,
+        'state_dict': model.state_dict(),
         'optim_wrapper': optimizer_state,
         'optimizer': optimizer_state,
         'epoch': epoch,
@@ -579,10 +697,12 @@ def save_checkpoint(model: jt.Module,
 
     directory = os.path.dirname(os.path.abspath(file_path))
     os.makedirs(directory, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(dir=directory)
+    # Save via native jt.save to a temporary .pkl file (so jt.save never invokes
+    # torch when file_path ends with .pth), then atomically replace.
+    fd, temp_name = tempfile.mkstemp(dir=directory, suffix='.pkl')
+    os.close(fd)
     try:
-        with os.fdopen(fd, 'wb') as f:
-            pickle.dump(checkpoint, f, protocol=pickle.HIGHEST_PROTOCOL)
+        jt.save(checkpoint, temp_name)
         os.replace(temp_name, file_path)
     finally:
         if os.path.exists(temp_name):
@@ -599,27 +719,36 @@ def load_checkpoint(model: jt.Module,
 
     with open(filename, 'rb') as f:
         magic = f.read(4)
-        if magic == b'PK\x03\x04':
-            raise ValueError(
-                f'{filename} appears to be a PyTorch ZIP checkpoint, which cannot be '
-                'loaded directly by the Jittor backend. Convert it offline first with: '
-                'python -m tools.convert_checkpoint export/convert')
-        f.seek(0)
-        checkpoint = pickle.load(f)
+
+    # Native jt.load reads both Jittor .pkl files and PyTorch ZIP .pth files
+    # without requiring PyTorch. For Jittor training checkpoints saved with a
+    # .pth extension (non-ZIP pickle), read with pickle directly.
+    if magic == b'PK\x03\x04' or not filename.endswith('.pth'):
+        checkpoint = jt.load(filename)
+    else:
+        with open(filename, 'rb') as f:
+            checkpoint = pickle.load(f)
 
     if isinstance(checkpoint, dict) and 'state_dict' in checkpoint:
-        state_dict = checkpoint['state_dict']
+        raw_state = checkpoint['state_dict']
     elif isinstance(checkpoint, dict):
-        state_dict = checkpoint
-        checkpoint = {'state_dict': state_dict}
+        raw_state = checkpoint
+        checkpoint = {'state_dict': raw_state}
     else:
         raise TypeError(f'Unsupported checkpoint format in {filename}: {type(checkpoint)}')
 
     model_state = model.state_dict()
     model_keys = set(model_state)
+    state_dict = {
+        _normalize_legacy_key(k, model_keys): v
+        for k, v in raw_state.items()
+    }
     ckpt_keys = set(state_dict.keys())
     missing = sorted(model_keys - ckpt_keys)
-    unexpected = sorted(ckpt_keys - model_keys)
+    unexpected = sorted(
+        k for k in (ckpt_keys - model_keys)
+        if k != 'num_batches_tracked' and not k.endswith('.num_batches_tracked')
+    )
 
     if strict and (missing or unexpected):
         raise RuntimeError(
@@ -635,11 +764,14 @@ def load_checkpoint(model: jt.Module,
 
     filtered = {}
     for name in model_keys.intersection(ckpt_keys):
-        value = state_dict[name]
-        if tuple(value.shape) == tuple(model_state[name].shape):
+        value = to_numpy(state_dict[name])
+        expected_shape = tuple(model_state[name].shape)
+        if value.ndim == 0 and expected_shape == (1,):
+            value = np.atleast_1d(value)
+        if tuple(value.shape) == expected_shape:
             filtered[name] = value
             continue
-        message = f'Checkpoint shape for {name}: {value.shape}, expected {model_state[name].shape}'
+        message = f'Checkpoint shape for {name}: {value.shape}, expected {expected_shape}'
         if strict:
             raise ValueError(message)
         if logger is not None:
@@ -649,8 +781,14 @@ def load_checkpoint(model: jt.Module,
 
 
 def init_distributed(env_cfg: Dict[str, Any], launcher: str) -> bool:
-    if jt.in_mpi or launcher != 'none':
-        raise NotImplementedError('Jittor backend currently supports single-process training.')
+    if jt.in_mpi:
+        if jt.has_cuda:
+            jt.flags.use_cuda = 1
+        return True
+    if launcher != 'none':
+        raise RuntimeError(
+            'Jittor distributed training uses MPI. Launch with '
+            '`mpirun -np <N> python train.py ...` instead of a PyTorch launcher.')
     return False
 
 
@@ -677,26 +815,69 @@ def barrier(distributed: bool = True) -> None:
         jt.sync_all(True)
 
 
+def _mpi_broadcast_object(obj: Any, src: int = 0) -> Any:
+    if not jt.in_mpi or jt.world_size <= 1:
+        return obj
+    if jt.rank == src:
+        payload = np.frombuffer(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL), dtype=np.uint8)
+        size_var = jt.array([len(payload)], dtype='int64')
+    else:
+        payload = None
+        size_var = jt.zeros((1,), dtype='int64')
+    size = int(size_var.mpi_broadcast(src).item())
+    if jt.rank == src:
+        buf_var = jt.array(payload)
+    else:
+        buf_var = jt.zeros((size,), dtype='uint8')
+    received = buf_var.mpi_broadcast(src).numpy().tobytes()
+    return pickle.loads(received)
+
+
 def sync_string_from_rank0(value: str, distributed: bool) -> str:
     if not distributed or not jt.in_mpi:
         return value
-    return value
+    return _mpi_broadcast_object(value if get_rank() == 0 else None, src=0)
 
 
 def broadcast_object_list(data: List[Any], src: int = 0) -> None:
+    if not jt.in_mpi or jt.world_size <= 1:
+        return None
+    broadcasted = _mpi_broadcast_object(list(data) if get_rank() == src else None, src=src)
+    data[:] = broadcasted
     return None
 
 
 def collect_results(results: list, size: int, device: str = 'cpu', tmpdir=None):
-    return results[:size]
+    if not jt.in_mpi or jt.world_size <= 1:
+        return results[:size]
+    rank, world_size = get_dist_info()
+    gathered = []
+    for src in range(world_size):
+        part = _mpi_broadcast_object(results if rank == src else None, src=src)
+        gathered.append(part)
+    if rank != 0:
+        return None
+    # Interleave rank shards back to dataset order matching DistributedSampler.
+    ordered = []
+    max_len = max(len(part) for part in gathered)
+    for i in range(max_len):
+        for part in gathered:
+            if i < len(part):
+                ordered.append(part[i])
+    return ordered[:size]
 
 
 def wrap_model_for_distributed_training(model: jt.Module, cfg):
-    # Jittor synchronizes gradients automatically under MPI.
+    # Jittor synchronizes gradients automatically under MPI; broadcast initial
+    # weights from rank 0 so every rank starts identically.
+    if jt.in_mpi:
+        model.mpi_param_broadcast(0)
     return model
 
 
 def destroy_process_group() -> None:
+    if jt.in_mpi:
+        jt.sync_all(True)
     return None
 
 
