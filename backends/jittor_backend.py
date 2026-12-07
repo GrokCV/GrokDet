@@ -230,6 +230,15 @@ class _JtBatchDataset(JtDataset):
         self._collate_fn = collate_fn
         self.total_len = len(batch_indices)
 
+    def _get_index_list(self):
+        # GrokDet samplers already shard indices across MPI ranks; bypass
+        # JtDataset's built-in MPI scatter (which assumes global batch_size >=
+        # world_size and would double-shard).
+        self.real_len = self.total_len
+        self.real_batch_size = self.batch_size
+        self.batch_len = self.real_len
+        return np.arange(self.real_len, dtype=np.int32)
+
     def __getitem__(self, batch_idx: int):
         indices = self._batch_indices[batch_idx]
         samples = [self._source_dataset[i] for i in indices]

@@ -129,10 +129,14 @@ def log_runtime_start(logger, config_path: str, cfg, distributed: bool) -> None:
     logger.info(f'Starting training, config: {config_path}')
     logger.info(f'Backend: {backends.NAME}, device: {cfg.device}')
     if distributed:
+        rank, world_size = backends.get_dist_info()
+        local_rank = os.environ.get(
+            'LOCAL_RANK',
+            os.environ.get('OMPI_COMM_WORLD_LOCAL_RANK', str(rank)))
         logger.info(
-            f'Distributed training enabled: rank={os.environ["RANK"]}, '
-            f'world_size={os.environ["WORLD_SIZE"]}, '
-            f'local_rank={os.environ["LOCAL_RANK"]}')
+            f'Distributed training enabled: rank={rank}, '
+            f'world_size={world_size}, '
+            f'local_rank={local_rank}')
 
 
 def resolve_checkpoint_options(args, cfg):
