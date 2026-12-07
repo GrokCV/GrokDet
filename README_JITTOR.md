@@ -69,3 +69,4 @@ GrokDet saves the model, optimizer, learning-rate scheduler, training counters a
 
 - Detection models (FCOS, RetinaNet, Faster R-CNN, DINO, Grounding DINO): [docs/jittor-detection.md](docs/jittor-detection.md)
 - Segmentation models (YOLACT, Mask R-CNN, Panoptic FPN): [docs/jittor-segmentation-training.md](docs/jittor-segmentation-training.md)
+- Tracking inference (SORT, DeepSORT, ByteTrack): [docs/mot17_jittor_migration.md](docs/mot17_jittor_migration.md)
