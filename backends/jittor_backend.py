@@ -164,6 +164,10 @@ def set_seed(seed: Optional[int], deterministic: bool, logger=None) -> None:
         logger.info(f'Random seed set to {seed} (Jittor)')
 
 
+def set_worker_seed(seed: int) -> None:
+    jt.set_global_seed(int(seed))
+
+
 def setup_runtime_environment(env_cfg: Dict[str, Any], distributed: bool) -> None:
     workspace_ratio = env_cfg.get('cudnn_workspace_ratio')
     if workspace_ratio is not None:

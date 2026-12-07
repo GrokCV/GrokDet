@@ -57,6 +57,7 @@ inference_mode = backend.inference_mode
 to_device = backend.to_device
 resolve_device = backend.resolve_device
 set_seed = backend.set_seed
+set_worker_seed = backend.set_worker_seed
 setup_runtime_environment = backend.setup_runtime_environment
 
 get_catalog_modules = backend.get_catalog_modules
@@ -86,7 +87,7 @@ __all__ = [
     'DatasetBase', 'SamplerBase', 'BatchSamplerBase', 'Sequential',
     'is_tensor', 'is_module', 'to_tensor', 'to_numpy', 'tensor_to_float',
     'make_sampler_generator', 'randperm', 'no_grad', 'inference_mode', 'to_device', 'resolve_device',
-    'set_seed', 'setup_runtime_environment', 'get_catalog_modules',
+    'set_seed', 'set_worker_seed', 'setup_runtime_environment', 'get_catalog_modules',
     'default_collate', 'build_dataloader', 'build_optim_wrapper',
     'save_checkpoint', 'load_checkpoint', 'init_distributed', 'get_dist_info',
     'get_rank', 'get_world_size', 'is_main_process', 'barrier',

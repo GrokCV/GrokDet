@@ -121,6 +121,10 @@ def set_seed(seed: Optional[int], deterministic: bool, logger=None) -> None:
         logger.info('CUDNN deterministic mode enabled.')
 
 
+def set_worker_seed(seed: int) -> None:
+    torch.manual_seed(int(seed))
+
+
 def setup_runtime_environment(env_cfg: Dict[str, Any], distributed: bool) -> None:
     from mmengine.utils.dl_utils import set_multi_processing
 

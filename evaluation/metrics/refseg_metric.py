@@ -1,5 +1,5 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from typing import Sequence
+from typing import Any, Sequence
 
 try:
     import torch
@@ -19,8 +19,7 @@ class RefSegMetric(BaseMetric):
         assert len(metric) > 0, 'metrics should not be empty'
         self.metrics = metric
 
-    def compute_iou(self, pred_seg: torch.Tensor,
-                    gt_seg: torch.Tensor) -> tuple:
+    def compute_iou(self, pred_seg: Any, gt_seg: Any) -> tuple:
         overlap = pred_seg & gt_seg
         union = pred_seg | gt_seg
         return overlap, union

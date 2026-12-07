@@ -5,11 +5,11 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import backends
-try:
+if backends.NAME == 'pytorch':
     import torch
     from torch.utils.data._utils.collate import \
         default_collate as torch_default_collate
-except ImportError:
+else:
     torch = None
     torch_default_collate = None
 
@@ -41,7 +41,7 @@ def worker_init_fn(worker_id: int,
     worker_seed = num_workers * rank + worker_id + seed
     np.random.seed(worker_seed)
     random.seed(worker_seed)
-    backends.set_seed(worker_seed, deterministic=False)
+    backends.set_worker_seed(worker_seed)
     if disable_subprocess_warning and worker_id != 0:
         warnings.simplefilter('ignore')
 

@@ -76,7 +76,10 @@ else:
     def sync_random_seed(seed=None, device=None):
         if seed is None:
             seed = int(np.random.randint(2**31))
-        return int(seed)
+        seed_list = [int(seed)]
+        if is_distributed():
+            backends.broadcast_object_list(seed_list, src=0)
+        return int(seed_list[0])
 
     def broadcast_object_list(data, src=0, group=None):
         backends.broadcast_object_list(data, src=src)
@@ -91,28 +94,86 @@ else:
         return backends.collect_results(result_part, size, device='gpu')
 
     def all_gather_object(data, group=None):
-        return [data]
+        if not is_distributed():
+            return [data]
+        rank, world_size = get_dist_info()
+        gathered = []
+        for src in range(world_size):
+            slot = [data if rank == src else None]
+            backends.broadcast_object_list(slot, src=src)
+            gathered.append(slot[0])
+        return gathered
 
     def gather_object(data, dst=0, group=None):
-        return [data] if is_main_process() else None
+        gathered = all_gather_object(data, group=group)
+        return gathered if get_rank() == dst else None
 
     def all_reduce(data, op='sum', group=None):
-        return data
+        if not is_distributed():
+            return data
+        op_key = str(op).lower()
+        if backends.is_tensor(data):
+            if op_key == 'sum':
+                return data.mpi_all_reduce('add')
+            if op_key == 'mean':
+                return data.mpi_all_reduce('mean')
+            raise NotImplementedError(
+                f'Unsupported Jittor MPI all_reduce op: {op!r}')
+        gathered = all_gather_object(data, group=group)
+        if op_key == 'sum':
+            return sum(gathered)
+        if op_key == 'mean':
+            return sum(gathered) / len(gathered)
+        raise NotImplementedError(
+            f'Unsupported Jittor MPI all_reduce op: {op!r}')
 
     def all_reduce_dict(py_dict, op='sum', group=None):
-        return py_dict
+        if not is_distributed() or not py_dict:
+            return py_dict
+        op_key = str(op).lower()
+        if op_key not in ('sum', 'mean'):
+            raise NotImplementedError(
+                f'Unsupported Jittor MPI all_reduce_dict op: {op!r}')
+        reduced = type(py_dict)()
+        for key in sorted(py_dict.keys()):
+            val = py_dict[key]
+            if backends.is_tensor(val):
+                reduced[key] = all_reduce(val, op=op_key, group=group)
+            else:
+                gathered = all_gather_object(val, group=group)
+                total = sum(gathered)
+                reduced[key] = total / len(gathered) if op_key == 'mean' else total
+        return reduced
 
     def all_reduce_params(params, coalesce=True, bucket_size_mb=-1, op='sum'):
+        if not is_distributed():
+            return None
+        for p in params:
+            if backends.is_tensor(p):
+                p.assign(all_reduce(p, op=op))
         return None
 
     def all_gather(data, group=None):
-        return [data]
+        if not is_distributed():
+            return [data]
+        if backends.is_tensor(data):
+            import jittor as jt
+            arrays = all_gather_object(backends.to_numpy(data), group=group)
+            return [jt.array(arr) for arr in arrays]
+        return all_gather_object(data, group=group)
 
     def gather(data, dst=0, group=None):
-        return [data] if is_main_process() else None
+        gathered = all_gather(data, group=group)
+        return gathered if get_rank() == dst else None
 
     def broadcast(data, src=0, group=None):
-        return data
+        if not is_distributed():
+            return data
+        if backends.is_tensor(data):
+            return data.mpi_broadcast(src)
+        slot = [data if get_rank() == src else None]
+        backends.broadcast_object_list(slot, src=src)
+        return slot[0]
 
 __all__ = [
     'all_gather_object', 'all_reduce', 'all_gather', 'all_reduce_dict',

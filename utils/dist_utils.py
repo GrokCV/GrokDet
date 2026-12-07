@@ -7,12 +7,12 @@ from typing import Any, Optional, Tuple
 
 import numpy as np
 import backends
-try:
+if backends.NAME == 'pytorch':
     import torch
     import torch.distributed as dist
     from torch._utils import (_flatten_dense_tensors, _take_tensors,
                               _unflatten_dense_tensors)
-except ImportError:
+else:
     torch = None
     class _DistStub:
         ProcessGroup = Any
@@ -43,7 +43,7 @@ def get_dist_info(group: Optional[Any] = None) -> Tuple[int, int]:
     Returns:
         tuple[int, int]: 返回包含rank和world_size的元组。
     """
-    if torch is None:
+    if backends.NAME != 'pytorch' or torch is None:
         return backends.get_dist_info()
     if not (dist.is_available() and dist.is_initialized()):
         return 0, 1

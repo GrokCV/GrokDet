@@ -457,6 +457,9 @@ class CocoMetric(BaseMetric):
             if predictions:
                 coco_dt = self._coco_api.loadRes(predictions)
             else:
+                logger.warning(
+                    f'The testing results for metric "{metric}" are empty; '
+                    'evaluating against an empty COCO detection set.')
                 # pycocotools.loadRes inspects the first detection. An empty
                 # indexed detection set lets COCOeval count every missed GT.
                 coco_dt = COCO()

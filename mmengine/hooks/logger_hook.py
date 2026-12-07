@@ -8,10 +8,6 @@ from typing import Dict, Optional, Sequence, Union
 
 import numpy as np
 import backends
-try:
-    import torch
-except ImportError:
-    torch = None
 
 from mmengine.fileio import FileClient, dump
 from mmengine.fileio.io import get_file_backend

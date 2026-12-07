@@ -4,9 +4,9 @@ from typing import Any, Iterator, Optional, Tuple, Type, Union
 
 import numpy as np
 import backends
-try:
+if backends.NAME == 'pytorch':
     import torch
-except ImportError:
+else:
     torch = None
 
 

@@ -1,5 +1,8 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from mmcv.cnn import VGG
+try:
+    from mmcv.cnn import VGG
+except ImportError:
+    VGG = ()
 
 from mmengine.hooks.hook import Hook
 

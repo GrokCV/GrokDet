@@ -433,9 +433,12 @@ def build_evaluator(cfg: Any):
 def build_taskutils(cfg: Any, default_args: Optional[Dict] = None) -> Any:
     """Build task module utility."""
     if not isinstance(cfg, dict):
-        if callable(cfg) or hasattr(cfg, '__class__'):
-            return cfg
-        raise TypeError(f'cfg must be a dict, but got {type(cfg)}')
+        if cfg is None or isinstance(
+                cfg, (type, bool, int, float, complex, str, bytes, list, tuple,
+                      set, frozenset)):
+            raise TypeError(
+                f'cfg must be a dict or task util instance, but got {type(cfg)}')
+        return cfg
 
     module_candidates = [
         'models.task_modules.prior_generators',

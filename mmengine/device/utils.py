@@ -2,39 +2,47 @@
 import os
 from typing import Any, Optional
 
-try:
+import backends
+
+if backends.NAME == 'pytorch':
     import torch
-except ImportError:
+else:
     torch = None
 
-try:
-    import torch_npu  # noqa: F401
-    import torch_npu.npu.utils as npu_utils
+if torch is not None:
+    try:
+        import torch_npu  # noqa: F401
+        import torch_npu.npu.utils as npu_utils
 
-    # Enable operator support for dynamic shape and
-    # binary operator support on the NPU.
-    npu_jit_compile = bool(os.getenv('NPUJITCompile', False))
-    torch.npu.set_compile_mode(jit_compile=npu_jit_compile)
-    IS_NPU_AVAILABLE = hasattr(torch, 'npu') and torch.npu.is_available()
-except Exception:
+        # Enable operator support for dynamic shape and
+        # binary operator support on the NPU.
+        npu_jit_compile = bool(os.getenv('NPUJITCompile', False))
+        torch.npu.set_compile_mode(jit_compile=npu_jit_compile)
+        IS_NPU_AVAILABLE = hasattr(torch, 'npu') and torch.npu.is_available()
+    except Exception:
+        IS_NPU_AVAILABLE = False
+
+    try:
+        import torch_mlu  # noqa: F401
+        IS_MLU_AVAILABLE = hasattr(torch, 'mlu') and torch.mlu.is_available()
+    except Exception:
+        IS_MLU_AVAILABLE = False
+
+    try:
+        import torch_dipu  # noqa: F401
+        IS_DIPU_AVAILABLE = True
+    except Exception:
+        IS_DIPU_AVAILABLE = False
+
+    try:
+        import torch_musa  # noqa: F401
+        IS_MUSA_AVAILABLE = True
+    except Exception:
+        IS_MUSA_AVAILABLE = False
+else:
     IS_NPU_AVAILABLE = False
-
-try:
-    import torch_mlu  # noqa: F401
-    IS_MLU_AVAILABLE = hasattr(torch, 'mlu') and torch.mlu.is_available()
-except Exception:
     IS_MLU_AVAILABLE = False
-
-try:
-    import torch_dipu  # noqa: F401
-    IS_DIPU_AVAILABLE = True
-except Exception:
     IS_DIPU_AVAILABLE = False
-
-try:
-    import torch_musa  # noqa: F401
-    IS_MUSA_AVAILABLE = True
-except Exception:
     IS_MUSA_AVAILABLE = False
 
 
@@ -65,13 +73,12 @@ def get_max_cuda_memory(device: Optional[Any] = None) -> int:
 
 def is_cuda_available() -> bool:
     """Returns True if cuda devices exist."""
-    if torch is not None:
-        return torch.cuda.is_available()
-    try:
+    if backends.NAME == 'jittor':
         import jittor as jt
         return bool(jt.has_cuda)
-    except Exception:
-        return False
+    if torch is not None:
+        return torch.cuda.is_available()
+    return False
 
 
 def is_npu_available() -> bool:
