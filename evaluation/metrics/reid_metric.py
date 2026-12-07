@@ -2,7 +2,10 @@
 from typing import Optional, Sequence, Union
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.evaluator import BaseMetric
 
 

@@ -1,10 +1,13 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os.path as osp
 from collections import OrderedDict
-from typing import Dict, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmcv.image import imwrite
 from mmengine.dist import is_main_process
 from mmengine.evaluator import BaseMetric
@@ -135,8 +138,8 @@ class SemSegMetric(BaseMetric):
 
         return metrics
 
-    def _compute_pred_stats(self, pred_label: torch.tensor,
-                            label: torch.tensor, num_classes: int,
+    def _compute_pred_stats(self, pred_label: Any,
+                            label: Any, num_classes: int,
                             ignore_index: int):
         """Parse semantic segmentation predictions.
 

@@ -1,12 +1,16 @@
 from numbers import Number
-from typing import Sequence, Union
+from typing import Any, Sequence, Union
 
 #import mmengine
 import numpy as np
-import torch
-# from mmengine.structures import BaseDataElement, LabelData
-from mmengine.structures import BaseDataElement
-from mmengine.structures import LabelData
+try:
+    import torch
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+    torch = _TorchStub()
+import backends
+from mmengine.structures import BaseDataElement, LabelData
 
 def is_str(x):
     """Whether the input is an string instance.
@@ -15,7 +19,7 @@ def is_str(x):
     """
     return isinstance(x, str)
 
-def format_label(value: Union[torch.Tensor, np.ndarray, Sequence, int],
+def format_label(value: Union[Any, np.ndarray, Sequence, int],
                  num_classes: int = None) -> LabelData:
     """Convert label of various python types to :obj:`mmengine.LabelData`.
 
@@ -122,8 +126,12 @@ class ReIDDataSample(BaseDataElement):
         return self._pred_feature
 
     @pred_feature.setter
-    def pred_feature(self, value: torch.Tensor):
-        self.set_field(value, '_pred_feature', dtype=torch.Tensor)
+    def pred_feature(self, value: Any):
+        if not (backends.is_tensor(value) or isinstance(value, np.ndarray)):
+            raise TypeError(
+                'pred_feature must be a backend tensor or ndarray, '
+                f'but got {type(value)}')
+        self.set_field(value, '_pred_feature')
 
     @pred_feature.deleter
     def pred_feature(self):

@@ -2,7 +2,7 @@
 
 from typing import Iterator
 
-import torch
+import backends
 
 from .builders import (build_val_evaluator, process_eval_batch,
                        reset_evaluator_results, set_epoch_for_dataloader)
@@ -132,6 +132,10 @@ class IterBasedTrainLoop:
         runner.message_hub.update_info('iter', runner.global_iter)
 
         train_iterator = self.create_train_iterator(current_epoch)
+        if backends.NAME == 'jittor':
+            # Resume at the next batch within the current pseudo epoch.
+            for _ in range(runner.global_iter % iters_per_epoch):
+                next(train_iterator)
         runner.optim_wrapper.initialize_count_status(
             runner.model, init_counts=runner.global_iter, max_counts=runner.max_iters)
 
@@ -249,7 +253,7 @@ class ValLoop:
             runner.hook_manager.call('before_val', runner)
             runner.hook_manager.call('before_val_epoch', runner)
 
-            with torch.no_grad():
+            with backends.no_grad():
                 for batch_idx, data_batch in enumerate(self.dataloader):
                     runner.hook_manager.call(
                         'before_val_iter',

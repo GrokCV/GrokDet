@@ -1,16 +1,32 @@
 from abc import ABCMeta, abstractmethod, abstractproperty, abstractstaticmethod
-from typing import List, Optional, Sequence, Tuple, Type, TypeVar, Union
+from typing import Any, List, Optional, Sequence, Tuple, Type, TypeVar, Union
 
 import numpy as np
-import torch
-from torch import BoolTensor, Tensor
+try:
+    import torch
+    from torch import BoolTensor, Tensor
+    DeviceType = Union[str, torch.device]
+    IndexType = Union[slice, int, list, torch.LongTensor, torch.cuda.LongTensor,
+                      torch.BoolTensor, torch.cuda.BoolTensor, np.ndarray]
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+        dtype = Any
+        device = Any
+        Size = tuple
+        float32 = np.float32
+        bool = np.bool_
+        def __getattr__(self, name):
+            return Any
+    torch = _TorchStub()
+    BoolTensor = Any
+    Tensor = Any
+    DeviceType = Union[str, Any]
+    IndexType = Union[slice, int, list, np.ndarray]
 
 from ..mask.structures import BitmapMasks, PolygonMasks
 
 T = TypeVar('T')
-DeviceType = Union[str, torch.device]
-IndexType = Union[slice, int, list, torch.LongTensor, torch.cuda.LongTensor,
-                  torch.BoolTensor, torch.cuda.BoolTensor, np.ndarray]
 MaskType = Union[BitmapMasks, PolygonMasks]
 
 

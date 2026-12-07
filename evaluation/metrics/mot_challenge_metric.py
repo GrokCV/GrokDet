@@ -7,7 +7,10 @@ from collections import defaultdict
 from typing import List, Optional, Union
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     import trackeval

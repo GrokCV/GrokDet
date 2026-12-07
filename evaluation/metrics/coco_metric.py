@@ -7,7 +7,7 @@ from collections import OrderedDict
 from typing import Dict, List, Optional, Sequence, Union
 
 import numpy as np
-import torch
+import backends
 from mmengine.evaluator import BaseMetric
 from mmengine.fileio import dump, get_local_path, load
 from mmengine.logging import MMLogger
@@ -355,17 +355,19 @@ class CocoMetric(BaseMetric):
             result = dict()
             pred = data_sample['pred_instances']
             result['img_id'] = data_sample['img_id']
-            result['bboxes'] = pred['bboxes'].cpu().numpy()
-            result['scores'] = pred['scores'].cpu().numpy()
-            result['labels'] = pred['labels'].cpu().numpy()
+            result['bboxes'] = backends.to_numpy(pred['bboxes'])
+            result['scores'] = backends.to_numpy(pred['scores'])
+            result['labels'] = backends.to_numpy(pred['labels'])
             # encode mask to RLE
             if 'masks' in pred:
-                result['masks'] = encode_mask_results(
-                    pred['masks'].detach().cpu().numpy()) if isinstance(
-                        pred['masks'], torch.Tensor) else pred['masks']
+                masks = pred['masks']
+                if backends.is_tensor(masks) or (
+                        isinstance(masks, np.ndarray) and masks.ndim == 3):
+                    masks = encode_mask_results(backends.to_numpy(masks))
+                result['masks'] = masks
             # some detectors use different scores for bbox and mask
             if 'mask_scores' in pred:
-                result['mask_scores'] = pred['mask_scores'].cpu().numpy()
+                result['mask_scores'] = backends.to_numpy(pred['mask_scores'])
 
             # parse gt
             gt = dict()
@@ -446,23 +448,24 @@ class CocoMetric(BaseMetric):
             iou_type = 'bbox' if metric == 'proposal' else metric
             if metric not in result_files:
                 raise KeyError(f'{metric} is not in results')
-            try:
-                predictions = load(result_files[metric])
-                if iou_type == 'segm':
-                    # Refer to https://github.com/cocodataset/cocoapi/blob/master/PythonAPI/pycocotools/coco.py#L331  # noqa
-                    # When evaluating mask AP, if the results contain bbox,
-                    # cocoapi will use the box area instead of the mask area
-                    # for calculating the instance area. Though the overall AP
-                    # is not affected, this leads to different
-                    # small/medium/large mask AP results.
-                    for x in predictions:
-                        x.pop('bbox')
+            predictions = load(result_files[metric])
+            if iou_type == 'segm':
+                # COCO.loadRes otherwise uses box area to rank mask sizes.
+                for x in predictions:
+                    x.pop('bbox')
+            if predictions:
                 coco_dt = self._coco_api.loadRes(predictions)
-
-            except IndexError:
-                logger.error(
-                    'The testing results of the whole dataset is empty.')
-                break
+            else:
+                logger.warning(
+                    f'The testing results for metric "{metric}" are empty; '
+                    'evaluating against an empty COCO detection set.')
+                # pycocotools.loadRes inspects the first detection. An empty
+                # indexed detection set lets COCOeval count every missed GT.
+                coco_dt = COCO()
+                coco_dt.dataset = dict(images=self._coco_api.dataset['images'],
+                                       categories=self._coco_api.dataset['categories'],
+                                       annotations=[])
+                coco_dt.createIndex()
 
             if self.use_mp_eval:
                 coco_eval = COCOevalMP(self._coco_api, coco_dt, iou_type)

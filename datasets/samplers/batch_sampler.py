@@ -1,7 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Sequence
 
-from torch.utils.data import BatchSampler, Sampler
+from backends import BatchSamplerBase as BatchSampler, SamplerBase as Sampler
 
 from .track_img_sampler import TrackImgSampler
 

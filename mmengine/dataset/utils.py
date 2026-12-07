@@ -4,9 +4,14 @@ import warnings
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-import torch
-from torch.utils.data._utils.collate import \
-    default_collate as torch_default_collate
+import backends
+if backends.NAME == 'pytorch':
+    import torch
+    from torch.utils.data._utils.collate import \
+        default_collate as torch_default_collate
+else:
+    torch = None
+    torch_default_collate = None
 
 #from mmengine.registry import FUNCTIONS
 from mmengine.structures import BaseDataElement
@@ -36,7 +41,7 @@ def worker_init_fn(worker_id: int,
     worker_seed = num_workers * rank + worker_id + seed
     np.random.seed(worker_seed)
     random.seed(worker_seed)
-    torch.manual_seed(worker_seed)
+    backends.set_worker_seed(worker_seed)
     if disable_subprocess_warning and worker_id != 0:
         warnings.simplefilter('ignore')
 
@@ -162,4 +167,13 @@ def default_collate(data_batch: Sequence) -> Any:
             for key in data_item
         })
     else:
-        return torch_default_collate(data_batch)
+        if torch_default_collate is not None:
+            return torch_default_collate(data_batch)
+        if backends.is_tensor(data_item):
+            import jittor as jt
+            return jt.stack(list(data_batch), dim=0)
+        if isinstance(data_item, (np.ndarray, np.number, int, float, bool)):
+            return backends.to_tensor(np.asarray(data_batch))
+        raise TypeError(
+            'default_collate: batch must contain tensors, numpy arrays, '
+            f'numbers, dicts or lists; found {type(data_item)}')

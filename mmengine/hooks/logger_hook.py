@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, Optional, Sequence, Union
 
 import numpy as np
-import torch
+import backends
 
 from mmengine.fileio import FileClient, dump
 from mmengine.fileio.io import get_file_backend
@@ -308,7 +308,7 @@ class LoggerHook(Hook):
             elif isinstance(value, (str, int, float, bool)) or value is None:
                 # Other supported type of json
                 return value
-            elif isinstance(value, (torch.Tensor, np.ndarray)):
+            elif backends.is_tensor(value) or isinstance(value, np.ndarray):
                 return value.tolist()
             # Drop unsupported values.
 

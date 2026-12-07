@@ -9,8 +9,16 @@ if TYPE_CHECKING:
 
 import cv2
 import numpy as np
-import torch
-import torch.nn.functional as F
+try:
+    import torch
+    import torch.nn.functional as F
+except ImportError:
+    class _TorchStub:
+        Tensor = np.ndarray
+        class nn:
+            Module = object
+    torch = _TorchStub()
+    F = None
 
 from mmengine.config import Config
 from mmengine.dist import master_only

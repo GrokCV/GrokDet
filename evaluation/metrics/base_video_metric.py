@@ -6,7 +6,10 @@ import tempfile
 import warnings
 from typing import Optional, Sequence
 
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.dist import (barrier, broadcast, broadcast_object_list,
                            get_dist_info, is_main_process)
 from mmengine.evaluator import BaseMetric

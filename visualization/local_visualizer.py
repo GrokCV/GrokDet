@@ -5,9 +5,16 @@ import cv2
 import mmcv
 import numpy as np
 
-import seaborn as sns
+try:
+    import seaborn as sns
+except ImportError:
+    sns = None
 
-import torch
+import backends
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.dist import master_only
 from mmengine.structures import InstanceData, PixelData
 from mmengine.visualization.visualizer import Visualizer
@@ -118,6 +125,8 @@ class DetLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         self.set_image(image)
+        if backends.NAME != 'pytorch':
+            instances = instances.numpy()
 
         if 'bboxes' in instances and instances.bboxes.sum() > 0:
             bboxes = instances.bboxes
@@ -167,8 +176,8 @@ class DetLocalVisualizer(Visualizer):
         if 'masks' in instances:
             labels = instances.labels
             masks = instances.masks
-            if isinstance(masks, torch.Tensor):
-                masks = masks.numpy()
+            if backends.is_tensor(masks):
+                masks = backends.to_numpy(masks)
             elif isinstance(masks, (PolygonMasks, BitmapMasks)):
                 masks = masks.to_ndarray()
 
@@ -337,8 +346,8 @@ class DetLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         sem_seg_data = sem_seg.sem_seg
-        if isinstance(sem_seg_data, torch.Tensor):
-            sem_seg_data = sem_seg_data.numpy()
+        if backends.is_tensor(sem_seg_data):
+            sem_seg_data = backends.to_numpy(sem_seg_data)
 
         # 0 ~ num_class, the value 0 means background
         ids = np.unique(sem_seg_data)
@@ -558,6 +567,8 @@ class TrackLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         self.set_image(image)
+        if backends.NAME != 'pytorch':
+            instances = instances.numpy()
         classes = self.dataset_meta.get('classes', None)
 
         # get colors and texts
@@ -582,7 +593,9 @@ class TrackLocalVisualizer(Visualizer):
         # draw bboxes and texts
         if 'bboxes' in instances:
             # draw bboxes
-            bboxes = instances.bboxes.clone()
+            bboxes = (instances.bboxes.clone()
+                      if hasattr(instances.bboxes, 'clone')
+                      else instances.bboxes.copy())
             self.draw_bboxes(
                 bboxes,
                 edge_colors=colors,
@@ -593,7 +606,7 @@ class TrackLocalVisualizer(Visualizer):
                 positions = bboxes[:, :2] + self.line_width
                 areas = (bboxes[:, 3] - bboxes[:, 1]) * (
                     bboxes[:, 2] - bboxes[:, 0])
-                scales = _get_adaptive_scales(areas.cpu().numpy())
+                scales = _get_adaptive_scales(backends.to_numpy(areas))
                 for i, pos in enumerate(positions):
                     self.draw_texts(
                         texts[i],

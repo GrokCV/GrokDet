@@ -1,22 +1,28 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from .checkpoint_hook import CheckpointHook
-from .early_stopping_hook import EarlyStoppingHook
-from .ema_hook import EMAHook
-from .empty_cache_hook import EmptyCacheHook
-from .hook import Hook
-from .iter_timer_hook import IterTimerHook
-from .logger_hook import LoggerHook
-from .naive_visualization_hook import NaiveVisualizationHook
-from .param_scheduler_hook import ParamSchedulerHook
-from .profiler_hook import NPUProfilerHook, ProfilerHook
-from .runtime_info_hook import RuntimeInfoHook
-from .sampler_seed_hook import DistSamplerSeedHook
-from .sync_buffer_hook import SyncBuffersHook
-from .test_time_aug_hook import PrepareTTAHook
+"""MMEngine runtime hooks."""
 
-__all__ = [
-    'Hook', 'IterTimerHook', 'DistSamplerSeedHook', 'ParamSchedulerHook',
-    'SyncBuffersHook', 'EmptyCacheHook', 'CheckpointHook', 'LoggerHook',
-    'NaiveVisualizationHook', 'EMAHook', 'RuntimeInfoHook', 'ProfilerHook',
-    'PrepareTTAHook', 'NPUProfilerHook', 'EarlyStoppingHook'
-]
+from mmengine.utils.package_utils import load_lazy_export
+
+_MODULES = {
+    'Hook': 'hook',
+    'IterTimerHook': 'iter_timer_hook',
+    'DistSamplerSeedHook': 'sampler_seed_hook',
+    'ParamSchedulerHook': 'param_scheduler_hook',
+    'SyncBuffersHook': 'sync_buffer_hook',
+    'EmptyCacheHook': 'empty_cache_hook',
+    'CheckpointHook': 'checkpoint_hook',
+    'LoggerHook': 'logger_hook',
+    'NaiveVisualizationHook': 'naive_visualization_hook',
+    'EMAHook': 'ema_hook',
+    'RuntimeInfoHook': 'runtime_info_hook',
+    'ProfilerHook': 'profiler_hook',
+    'PrepareTTAHook': 'test_time_aug_hook',
+    'NPUProfilerHook': 'profiler_hook',
+    'EarlyStoppingHook': 'early_stopping_hook',
+}
+
+__all__ = list(_MODULES)
+
+
+def __getattr__(name):
+    return load_lazy_export(name, _MODULES, globals())

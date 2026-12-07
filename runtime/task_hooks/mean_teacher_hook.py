@@ -1,8 +1,16 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Optional
 
-import torch.nn as nn
-from mmengine.model import is_model_wrapper
+try:
+    import torch.nn as nn
+    from mmengine.model import is_model_wrapper
+except ImportError:
+    class _NNStub:
+        Module = object
+    nn = _NNStub()
+
+    def is_model_wrapper(model):
+        return False
 
 from mmengine.hooks.hook import Hook
 

@@ -2,6 +2,7 @@
 from typing import Optional, Sequence
 
 import numpy as np
+import backends
 #from mmcv.transforms import to_tensor
 from mmcv.transforms import to_tensor
 
@@ -82,11 +83,11 @@ class PackDetInputs(BaseTransform):
             # `torch.permute()` followed by `torch.contiguous()`
             # Refer to https://github.com/open-mmlab/mmdetection/pull/9533
             # for more details
-            if not img.flags.c_contiguous:
+            if img.flags.c_contiguous and backends.NAME == 'pytorch':
+                img = to_tensor(img).permute(2, 0, 1).contiguous()
+            else:
                 img = np.ascontiguousarray(img.transpose(2, 0, 1))
                 img = to_tensor(img)
-            else:
-                img = to_tensor(img).permute(2, 0, 1).contiguous()
 
             packed_results['inputs'] = img
 

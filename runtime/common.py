@@ -2,7 +2,7 @@
 
 from typing import Any, Dict
 
-import torch
+import backends
 
 
 def to_plain_dict(obj: Any) -> Any:
@@ -17,9 +17,7 @@ def to_plain_dict(obj: Any) -> Any:
 
 
 def tensor_to_float(value: Any) -> float:
-    if isinstance(value, torch.Tensor):
-        return float(value.detach().cpu())
-    return float(value)
+    return backends.tensor_to_float(value)
 
 
 def resolve_dataset_meta(dataset, dataloader) -> Any:

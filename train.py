@@ -25,15 +25,13 @@ from datetime import datetime
 from math import ceil
 
 import numpy as np
-import torch
 
 # Add project root to path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+import backends
 from mmengine.config import Config
 from mmengine.logging import MMLogger, MessageHub
-from mmengine.runner import load_checkpoint as load_model_checkpoint
-from mmengine.utils.dl_utils import set_multi_processing
 
 from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               build_optimizer_and_wrapper, build_scheduler,
@@ -113,17 +111,7 @@ def setup_runtime_environment(cfg, distributed: bool) -> None:
     env_cfg = to_plain_dict(cfg.get('env_cfg', {}))
     if not isinstance(env_cfg, dict):
         raise TypeError(f'env_cfg must be a dict, but got {type(env_cfg)}')
-
-    mp_cfg = env_cfg.get('mp_cfg', {})
-    if not isinstance(mp_cfg, dict):
-        raise TypeError(f'env_cfg.mp_cfg must be a dict, but got {type(mp_cfg)}')
-
-    set_multi_processing(
-        mp_start_method=mp_cfg.get('mp_start_method', 'fork'),
-        opencv_num_threads=int(mp_cfg.get('opencv_num_threads', 0)),
-        distributed=distributed)
-    torch.backends.cudnn.benchmark = bool(
-        env_cfg.get('cudnn_benchmark', False))
+    backends.setup_runtime_environment(env_cfg, distributed)
 
 
 def setup_randomness(cfg, logger) -> None:
@@ -134,35 +122,27 @@ def setup_randomness(cfg, logger) -> None:
 
     seed = randomness.get('seed', None)
     deterministic = bool(randomness.get('deterministic', False))
-    if seed is None:
-        logger.info('No randomness.seed configured; RNG state is left unchanged.')
-    else:
-        seed = int(seed)
-        random.seed(seed)
-        np.random.seed(seed)
-        torch.manual_seed(seed)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(seed)
-        logger.info(f'Random seed set to {seed}')
-
-    torch.backends.cudnn.deterministic = deterministic
-    if deterministic:
-        logger.info('CUDNN deterministic mode enabled.')
+    backends.set_seed(seed, deterministic, logger=logger)
 
 
 def log_runtime_start(logger, config_path: str, cfg, distributed: bool) -> None:
     logger.info(f'Starting training, config: {config_path}')
-    logger.info(f'Using device: {cfg.device}')
+    logger.info(f'Backend: {backends.NAME}, device: {cfg.device}')
     if distributed:
+        rank, world_size = backends.get_dist_info()
+        local_rank = os.environ.get(
+            'LOCAL_RANK',
+            os.environ.get('OMPI_COMM_WORLD_LOCAL_RANK', str(rank)))
         logger.info(
-            f'Distributed training enabled: rank={os.environ["RANK"]}, '
-            f'world_size={os.environ["WORLD_SIZE"]}, '
-            f'local_rank={os.environ["LOCAL_RANK"]}')
+            f'Distributed training enabled: rank={rank}, '
+            f'world_size={world_size}, '
+            f'local_rank={local_rank}')
 
 
 def resolve_checkpoint_options(args, cfg):
     resume_from = args.resume_from or cfg.get('resume_from', None)
-    load_from = args.load_from or cfg.get('load_from', None)
+    # A user-selected resume checkpoint supersedes the config's initial weights.
+    load_from = args.load_from or (None if args.resume_from else cfg.get('load_from', None))
     if bool(cfg.get('resume', False)) and resume_from is None:
         raise NotImplementedError(
             'cfg.resume=True auto-resume is not supported by this runtime. '
@@ -179,12 +159,12 @@ def resolve_checkpoint_options(args, cfg):
     return resume_from, load_from, resume_strict, load_strict
 
 
-def build_runtime_model(cfg, logger, resume_from, distributed: bool):
+def build_runtime_model(cfg, logger, resume_from, distributed: bool, *, full_weight_load=False):
     logger.info('Building model...')
     model = build_model(cfg.model)
-    model = model.to(cfg.device)
+    model = backends.to_device(model, cfg.device)
 
-    if resume_from is None:
+    if resume_from is None and not full_weight_load:
         if hasattr(model, 'init_weights'):
             logger.info('Initializing model weights...')
             model.init_weights()
@@ -341,7 +321,7 @@ def maybe_resume_or_load(runner,
                          load_strict: bool):
     if resume_from is not None:
         runner.logger.info(f'Resuming training from: {resume_from}')
-        checkpoint = load_model_checkpoint(
+        checkpoint = backends.load_checkpoint(
             runner.model,
             resume_from,
             map_location='cpu',
@@ -363,6 +343,9 @@ def maybe_resume_or_load(runner,
             raise KeyError(
                 f'Resume checkpoint {resume_from} is missing message_hub state.')
         runner.message_hub.load_state_dict(checkpoint['message_hub'])
+        if 'data_rng_state' in checkpoint:
+            random.setstate(checkpoint['data_rng_state']['python'])
+            np.random.set_state(checkpoint['data_rng_state']['numpy'])
 
         if 'epoch' not in checkpoint or 'iter' not in checkpoint:
             raise KeyError(
@@ -377,7 +360,7 @@ def maybe_resume_or_load(runner,
 
     if load_from is not None:
         runner.logger.info(f'Loading pretrained weights from: {load_from}')
-        return load_model_checkpoint(
+        return backends.load_checkpoint(
             runner.model,
             load_from,
             map_location='cpu',
@@ -428,7 +411,9 @@ def main():
         resolve_checkpoint_options(args, cfg))
 
     train_loop_cfg = resolve_train_loop_cfg(cfg)
-    model = build_runtime_model(cfg, logger, resume_from, distributed)
+    model = build_runtime_model(
+        cfg, logger, resume_from, distributed,
+        full_weight_load=(backends.NAME == 'jittor' and load_from is not None and load_strict))
     train_dataset, val_dataset, train_dataloader, val_dataloader = (
         build_data_loaders(cfg, train_loop_cfg['type'], logger))
 
@@ -458,6 +443,4 @@ if __name__ == '__main__':
     try:
         main()
     finally:
-        if (torch.distributed.is_available()
-                and torch.distributed.is_initialized()):
-            torch.distributed.destroy_process_group()
+        backends.destroy_process_group()

@@ -43,3 +43,23 @@ We propose a fully convolutional one-stage object detector (FCOS) to solve objec
   year={2019}
 }
 ```
+
+## Jittor
+
+The single-process FP32 implementation supports FCOS with ResNet + FPN + GN head
+(e.g. `fcos_r50-caffe_fpn_gn-head_1x_coco.py`). Run from the repository root in
+the Jittor environment (see [README_JITTOR.md](../../README_JITTOR.md)):
+
+```bash
+export GROKDET_BACKEND=jittor
+python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda
+```
+
+The first run downloads the configured backbone weights. Test a Jittor
+checkpoint with the same configuration using
+`python test.py CONFIG CHECKPOINT --device cuda`. Use `--resume-from CHECKPOINT`
+with `train.py` to restore optimizer and scheduler state.
+
+The input pipeline uses NumPy images and xyxy boxes; normalization and batch
+padding happen in `DetDataPreprocessor`. Both PyTorch and Jittor backends share
+the same epoch loop, checkpoint hook, visualizer, and COCO bbox evaluator.

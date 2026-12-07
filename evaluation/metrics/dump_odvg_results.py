@@ -1,7 +1,10 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Any, Optional, Sequence
 
-from mmcv.ops import batched_nms
+try:
+    from mmcv.ops import batched_nms
+except ImportError:
+    batched_nms = None
 from mmengine.evaluator import BaseMetric
 from mmengine.logging import print_log
 

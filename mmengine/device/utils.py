@@ -1,41 +1,52 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import os
-from typing import Optional
+from typing import Any, Optional
 
-import torch
+import backends
 
-try:
-    import torch_npu  # noqa: F401
-    import torch_npu.npu.utils as npu_utils
+if backends.NAME == 'pytorch':
+    import torch
+else:
+    torch = None
 
-    # Enable operator support for dynamic shape and
-    # binary operator support on the NPU.
-    npu_jit_compile = bool(os.getenv('NPUJITCompile', False))
-    torch.npu.set_compile_mode(jit_compile=npu_jit_compile)
-    IS_NPU_AVAILABLE = hasattr(torch, 'npu') and torch.npu.is_available()
-except Exception:
+if torch is not None:
+    try:
+        import torch_npu  # noqa: F401
+        import torch_npu.npu.utils as npu_utils
+
+        # Enable operator support for dynamic shape and
+        # binary operator support on the NPU.
+        npu_jit_compile = bool(os.getenv('NPUJITCompile', False))
+        torch.npu.set_compile_mode(jit_compile=npu_jit_compile)
+        IS_NPU_AVAILABLE = hasattr(torch, 'npu') and torch.npu.is_available()
+    except Exception:
+        IS_NPU_AVAILABLE = False
+
+    try:
+        import torch_mlu  # noqa: F401
+        IS_MLU_AVAILABLE = hasattr(torch, 'mlu') and torch.mlu.is_available()
+    except Exception:
+        IS_MLU_AVAILABLE = False
+
+    try:
+        import torch_dipu  # noqa: F401
+        IS_DIPU_AVAILABLE = True
+    except Exception:
+        IS_DIPU_AVAILABLE = False
+
+    try:
+        import torch_musa  # noqa: F401
+        IS_MUSA_AVAILABLE = True
+    except Exception:
+        IS_MUSA_AVAILABLE = False
+else:
     IS_NPU_AVAILABLE = False
-
-try:
-    import torch_mlu  # noqa: F401
-    IS_MLU_AVAILABLE = hasattr(torch, 'mlu') and torch.mlu.is_available()
-except Exception:
     IS_MLU_AVAILABLE = False
-
-try:
-    import torch_dipu  # noqa: F401
-    IS_DIPU_AVAILABLE = True
-except Exception:
     IS_DIPU_AVAILABLE = False
-
-try:
-    import torch_musa  # noqa: F401
-    IS_MUSA_AVAILABLE = True
-except Exception:
     IS_MUSA_AVAILABLE = False
 
 
-def get_max_cuda_memory(device: Optional[torch.device] = None) -> int:
+def get_max_cuda_memory(device: Optional[Any] = None) -> int:
     """Returns the maximum GPU memory occupied by tensors in megabytes (MB) for
     a given device. By default, this returns the peak allocated memory since
     the beginning of this program.
@@ -50,6 +61,8 @@ def get_max_cuda_memory(device: Optional[torch.device] = None) -> int:
         int: The maximum GPU memory occupied by tensors in megabytes
         for a given device.
     """
+    if torch is None:
+        return 0
     mem = torch.cuda.max_memory_allocated(device=device)
     mem_mb = torch.tensor([int(mem) // (1024 * 1024)],
                           dtype=torch.int,
@@ -60,7 +73,12 @@ def get_max_cuda_memory(device: Optional[torch.device] = None) -> int:
 
 def is_cuda_available() -> bool:
     """Returns True if cuda devices exist."""
-    return torch.cuda.is_available()
+    if backends.NAME == 'jittor':
+        import jittor as jt
+        return bool(jt.has_cuda)
+    if torch is not None:
+        return torch.cuda.is_available()
+    return False
 
 
 def is_npu_available() -> bool:
@@ -78,6 +96,8 @@ def is_mps_available() -> bool:
 
     It's specialized for mac m1 chips and require torch version 1.12 or higher.
     """
+    if torch is None:
+        return False
     return hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
 
 
@@ -85,7 +105,7 @@ def is_dipu_available() -> bool:
     return IS_DIPU_AVAILABLE
 
 
-def get_max_musa_memory(device: Optional[torch.device] = None) -> int:
+def get_max_musa_memory(device: Optional[Any] = None) -> int:
     """Returns the maximum GPU memory occupied by tensors in megabytes (MB) for
     a given device. By default, this returns the peak allocated memory since
     the beginning of this program.

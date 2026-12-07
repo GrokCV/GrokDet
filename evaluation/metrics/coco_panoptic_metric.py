@@ -12,6 +12,7 @@ from mmengine.fileio import dump, get_local_path, load
 from mmengine.logging import MMLogger, print_log
 from terminaltables import AsciiTable
 
+import backends
 from datasets.api_wrappers import COCOPanoptic
 from ..functional import (INSTANCE_OFFSET, pq_compute_multi_core,
                           pq_compute_single_core)
@@ -265,7 +266,7 @@ class CocoPanopticMetric(BaseMetric):
         result = dict()
         result['img_id'] = img_id
         # shape (1, H, W) -> (H, W)
-        pan = pred['pred_panoptic_seg']['sem_seg'].cpu().numpy()[0]
+        pan = backends.to_numpy(pred['pred_panoptic_seg']['sem_seg'])[0]
         ignore_index = pred['pred_panoptic_seg'].get(
             'ignore_index', len(self.dataset_meta['classes']))
         pan_labels = np.unique(pan)

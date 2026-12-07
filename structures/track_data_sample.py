@@ -2,7 +2,10 @@
 from typing import List, Optional, Sequence
 
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 # from mmengine.structures import BaseDataElement
 from mmengine.structures import BaseDataElement
 from .det_data_sample import DetDataSample

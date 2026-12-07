@@ -6,7 +6,10 @@ from mmcv.image import imfrombytes
 
 import numpy as np
 import pycocotools.mask as maskUtils
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 #from mmcv.transforms import BaseTransform
 #from mmcv.transforms import LoadAnnotations as MMCV_LoadAnnotations

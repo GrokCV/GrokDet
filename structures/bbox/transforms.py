@@ -1,9 +1,17 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import torch
-from torch import Tensor
+try:
+    import torch
+    from torch import Tensor
+except ImportError:
+    class _TorchStub:
+        Tensor = Any
+        def __getattr__(self, name):
+            return Any
+    torch = _TorchStub()
+    Tensor = Any
 
 from .base_boxes import BaseBoxes
 

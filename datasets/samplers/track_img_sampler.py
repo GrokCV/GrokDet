@@ -8,7 +8,7 @@ from mmengine.dataset import ClassBalancedDataset, ConcatDataset
 
 from mmengine.dist import get_dist_info, sync_random_seed
 
-from torch.utils.data import Sampler
+from backends import SamplerBase as Sampler
 
 
 from ..base_video_dataset import BaseVideoDataset

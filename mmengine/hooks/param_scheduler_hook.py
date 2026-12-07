@@ -1,9 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 from typing import Dict, Optional, Union
 
-from mmengine.optim import _ParamScheduler
 from mmengine.registry import HOOKS
-from mmengine.utils import is_list_of
 from .hook import Hook
 
 DATA_BATCH = Optional[Union[dict, tuple, list]]
@@ -108,11 +106,11 @@ class ParamSchedulerHook(Hook):
 
         def step(param_schedulers):
             # check param_schedulers is list and built
-            if not is_list_of(param_schedulers, _ParamScheduler):
+            if not isinstance(param_schedulers, list):
                 return
 
             for scheduler in param_schedulers:
-                if (scheduler.by_epoch
+                if (getattr(scheduler, "by_epoch", False)
                         and getattr(scheduler, 'need_val_args', False)):
                     scheduler.step(metrics)
 

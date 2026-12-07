@@ -2,10 +2,13 @@
 import math
 from typing import Iterator, Optional, Sequence, Sized
 
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 from mmengine.dist import get_dist_info, sync_random_seed
 
-from torch.utils.data import Sampler
+from backends import SamplerBase as Sampler
 
 
 from .class_aware_sampler import RandomCycleIter
