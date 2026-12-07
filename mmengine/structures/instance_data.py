@@ -214,7 +214,14 @@ class InstanceData(BaseDataElement):
                 indexes = np.nonzero(item)[0].tolist()
             else:
                 length = len(self)
-                indexes = [i + length if i < 0 else i for i in item.tolist()]
+                indexes = []
+                for idx in item.tolist():
+                    norm = idx + length if idx < 0 else idx
+                    if norm < 0 or norm >= length:
+                        raise IndexError(
+                            f'index {idx} is out of bounds for InstanceData '
+                            f'of length {length}')
+                    indexes.append(norm)
             jt_idx = None
             for k, v in self.items():
                 if isinstance(v, np.ndarray):

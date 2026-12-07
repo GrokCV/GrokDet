@@ -49,6 +49,10 @@ def to_tensor(data: Any) -> torch.Tensor:
     raise TypeError(f'type {type(data)} cannot be converted to tensor.')
 
 
+def to_pipeline_tensor(data: Any) -> torch.Tensor:
+    return to_tensor(data)
+
+
 def to_numpy(data: Any) -> np.ndarray:
     if isinstance(data, torch.Tensor):
         return data.detach().cpu().numpy()

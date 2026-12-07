@@ -15,8 +15,8 @@ def is_str(x):
     return isinstance(x, str)
 
 def to_tensor(data):
-    """Convert objects of various python types via the active backend."""
-    return backends.to_tensor(data)
+    """Convert objects of various python types for the active data pipeline."""
+    return backends.to_pipeline_tensor(data)
 
 
 

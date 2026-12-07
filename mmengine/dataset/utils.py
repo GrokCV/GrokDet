@@ -167,4 +167,13 @@ def default_collate(data_batch: Sequence) -> Any:
             for key in data_item
         })
     else:
-        return torch_default_collate(data_batch)
+        if torch_default_collate is not None:
+            return torch_default_collate(data_batch)
+        if backends.is_tensor(data_item):
+            import jittor as jt
+            return jt.stack(list(data_batch), dim=0)
+        if isinstance(data_item, (np.ndarray, np.number, int, float, bool)):
+            return backends.to_tensor(np.asarray(data_batch))
+        raise TypeError(
+            'default_collate: batch must contain tensors, numpy arrays, '
+            f'numbers, dicts or lists; found {type(data_item)}')

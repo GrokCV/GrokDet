@@ -75,7 +75,29 @@ def is_module(obj: Any) -> bool:
     return isinstance(obj, jt.Module)
 
 
-def to_tensor(data: Any) -> np.ndarray:
+def _array_to_var(arr: np.ndarray) -> jt.Var:
+    var = jt.array(arr)
+    if arr.dtype == np.int64 and str(var.dtype) != 'int64':
+        var = var.int64()
+    return var
+
+
+def to_tensor(data: Any) -> jt.Var:
+    """Convert Python/NumPy data to a native ``jt.Var``."""
+    if isinstance(data, jt.Var):
+        return data
+    if isinstance(data, np.ndarray):
+        return _array_to_var(data)
+    if isinstance(data, Sequence) and not isinstance(data, str):
+        return _array_to_var(np.asarray(data))
+    if isinstance(data, int) and not isinstance(data, bool):
+        return jt.array(np.asarray([data], dtype=np.int64)).int64()
+    if isinstance(data, float):
+        return jt.array(np.asarray([data], dtype=np.float32)).float32()
+    raise TypeError(f'type {type(data)} cannot be converted to tensor.')
+
+
+def to_pipeline_tensor(data: Any) -> np.ndarray:
     """Keep data pipeline outputs as contiguous NumPy arrays for Jittor.
 
     DataPreprocessor converts collated batches into ``jt.Var`` on the main
