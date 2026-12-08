@@ -52,7 +52,7 @@ GrokDet 的 Jittor 后端在 `models_jt/` 中与 PyTorch 后端（`models/`）�
 
 ## 4. 多目标跟踪（MOT17）
 
-支持 **SORT**、**DeepSORT**（含原生 Jittor ResNet50 ReID 特征提取与批量 `grid_sample` 裁剪）与 **ByteTrack** 的跟踪推理，入口配置位于 `configs/mot17_jittor/{sort,deepsort,bytetrack}_replay.py`。
+支持 **SORT**、**DeepSORT**（含原生 Jittor ResNet50 ReID 特征提取与批量 `grid_sample` 裁剪）与 **ByteTrack** 的跟踪推理，检测框回放可直接复用各算法原有的 MOT17 配置。
 
 ### 依赖与当前边界
 
@@ -60,7 +60,7 @@ GrokDet 的 Jittor 后端在 `models_jt/` 中与 PyTorch 后端（`models/`）�
 pip install motmetrics lap scikit-learn
 ```
 
-- **支持范围**：当前配置使用 `detector=None`，采用检测框回放模式（向每帧 `DetDataSample.pred_instances` 注入原图 `xyxy` 检测结果），验证范围为跟踪与 ReID 推理；端到端检测+跟踪与 YOLOX 尚未纳入验证，ReID 暂不包含训练分支与损失。
+- **支持范围**：加载配置后、构建模型前设置 `cfg.model.detector = None`，采用检测框回放模式（向每帧 `DetDataSample.pred_instances` 注入原图 `xyxy` 检测结果），验证范围为跟踪与 ReID 推理；端到端检测+跟踪与 YOLOX 尚未纳入验证，ReID 暂不包含训练分支与损失。
 - **实现说明**：IoU 与距离计算在 Jittor 中执行，卡尔曼滤波与线性分配（SORT 使用 `motmetrics`，ByteTrack 使用 `lap.lapjv`）保留在 CPU NumPy/SciPy，不依赖 PyTorch。
 - **输入约定**：每段视频首帧 `frame_id=0` 以重置轨迹；`scale_factor` 将原图坐标映射至输入图；DeepSORT 需传入真实 BGR `uint8` 帧，可通过 `cfg.model.reid.init_cfg.checkpoint` 指定 OpenMMLab `.pth` 或转换后的 Jittor `.pkl` ReID 权重。
 
@@ -75,7 +75,8 @@ from structures import DetDataSample, TrackDataSample
 from utils.builder import build_model
 
 jt.flags.use_cuda = 1
-cfg = Config.fromfile('configs/mot17_jittor/sort_replay.py')
+cfg = Config.fromfile('configs/sort/sort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py')
+cfg.model.detector = None
 model = build_model(cfg.model)
 model.init_weights()
 model.eval()

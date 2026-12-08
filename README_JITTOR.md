@@ -98,8 +98,10 @@ For official reference weights, memory/precision tuning, segmentation details, M
 
 ### Multi-Object Tracking
 
+For detection replay, load the reference config, set `cfg.model.detector = None` before building the model, and supply detections in each frame’s `pred_instances`. See the [MOT17 inference example](docs/jittor.md#最小推理示例).
+
 | Algorithm | Training | Inference | Reference Config | Notes |
 | :--- | :---: | :---: | :--- | :--- |
-| **SORT** | N/A | ✅ | `configs/mot17_jittor/sort_replay.py` | Training-free tracker (train detector separately); requires `motmetrics` |
-| **DeepSORT** | — | ✅ | `configs/mot17_jittor/deepsort_replay.py` | Detection-replay + Jittor ReID inference (ReID training not yet implemented); requires `motmetrics`, `scikit-learn` |
-| **ByteTrack** | — | ✅ | `configs/mot17_jittor/bytetrack_replay.py` | Detection-replay inference (YOLOX not yet ported); requires `lap` |
+| **SORT** | N/A | ✅ | `configs/sort/sort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py` | Training-free tracker (train detector separately); requires `motmetrics` |
+| **DeepSORT** | — | ✅ | `configs/deepsort/deepsort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py` | Detection-replay + Jittor ReID inference (ReID training not yet implemented); requires `motmetrics`, `scikit-learn` |
+| **ByteTrack** | — | ✅ | `configs/bytetrack/bytetrack_yolox_x_8xb4-80e_crowdhuman-mot17halftrain_test-mot17halfval.py` | Detection-replay inference (YOLOX not yet ported); requires `lap` |
