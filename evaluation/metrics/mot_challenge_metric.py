@@ -7,17 +7,13 @@ from collections import defaultdict
 from typing import List, Optional, Union
 
 import numpy as np
-try:
-    import torch
-except ImportError:
-    torch = None
+from backends import to_numpy
 
 try:
     import trackeval
 except ImportError:
     trackeval = None
-from mmengine.dist import (all_gather_object, barrier, broadcast,
-                           broadcast_object_list, get_dist_info,
+from mmengine.dist import (all_gather_object, barrier, broadcast_object_list,
                            is_main_process)
 from mmengine.logging import MMLogger
 from utils.builder import build_taskutils
@@ -27,17 +23,10 @@ from .base_video_metric import BaseVideoMetric
 
 def get_tmpdir() -> str:
     """return the same tmpdir for all processes."""
-    rank, world_size = get_dist_info()
-    MAX_LEN = 512
-    # 32 is whitespace
-    dir_tensor = torch.full((MAX_LEN, ), 32, dtype=torch.uint8)
-    if rank == 0:
-        tmpdir = tempfile.mkdtemp()
-        tmpdir = torch.tensor(bytearray(tmpdir.encode()), dtype=torch.uint8)
-        dir_tensor[:len(tmpdir)] = tmpdir
-    broadcast(dir_tensor, 0)
-    tmpdir = dir_tensor.cpu().numpy().tobytes().decode().rstrip()
-    return tmpdir
+    paths = [tempfile.mkdtemp() if is_main_process() else None]
+    broadcast_object_list(paths)
+    return paths[0]
+
 
 
 class MOTChallengeMetric(BaseVideoMetric):
@@ -91,13 +80,10 @@ class MOTChallengeMetric(BaseVideoMetric):
                  collect_device: str = 'cpu',
                  prefix: Optional[str] = None) -> None:
         super().__init__(collect_device=collect_device, prefix=prefix)
-        if trackeval is None:
+        if trackeval is None and not format_only:
             raise RuntimeError(
-                'trackeval is not installed,'
-                'please install it by: pip install'
-                'git+https://github.com/JonathonLuiten/TrackEval.git'
-                'trackeval need low version numpy, please install it'
-                'by: pip install -U numpy==1.23.5')
+                'Tracking evaluation requires TrackEval: pip install trackeval==1.1.0 --no-deps. '
+                'Use format_only=True to export predictions without TrackEval.')
         if isinstance(metric, list):
             metrics = metric
         elif isinstance(metric, str):
@@ -121,8 +107,8 @@ class MOTChallengeMetric(BaseVideoMetric):
         assert benchmark in self.allowed_benchmarks
         self.benchmark = benchmark
         self.track_iou_thr = track_iou_thr
-        self.tmp_dir = tempfile.TemporaryDirectory()
-        self.tmp_dir.name = get_tmpdir()
+        self.tmp_dir = get_tmpdir()
+        self._owns_tmp_dir = is_main_process()
         self.seq_info = defaultdict(
             lambda: dict(seq_length=-1, gt_tracks=[], pred_tracks=[]))
         self.gt_dir = self._get_gt_dir()
@@ -132,17 +118,17 @@ class MOTChallengeMetric(BaseVideoMetric):
             f.write('name\n')
 
     def __del__(self):
-        # To avoid tmpdir being cleaned up too early, because in multiple
-        # consecutive ValLoops, the value of `self.tmp_dir.name` is unchanged,
-        # and calling `tmp_dir.cleanup()` in compute_metrics will cause errors.
-        self.tmp_dir.cleanup()
+        # Keep the shared directory alive across consecutive validation loops.
+        # Only its owner may remove it.
+        if getattr(self, '_owns_tmp_dir', False):
+            shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def _get_pred_dir(self, outfile_prefix):
         """Get directory to save the prediction results."""
         logger: MMLogger = MMLogger.get_current_instance()
 
         if outfile_prefix is None:
-            outfile_prefix = self.tmp_dir.name
+            outfile_prefix = self.tmp_dir
         else:
             if osp.exists(outfile_prefix) and is_main_process():
                 logger.info('remove previous results.')
@@ -153,7 +139,7 @@ class MOTChallengeMetric(BaseVideoMetric):
 
     def _get_gt_dir(self):
         """Get directory to save the gt files."""
-        output_dir = osp.join(self.tmp_dir.name, 'gt')
+        output_dir = osp.join(self.tmp_dir, 'gt')
         os.makedirs(output_dir, exist_ok=True)
         return output_dir
 
@@ -179,25 +165,13 @@ class MOTChallengeMetric(BaseVideoMetric):
         # load predictions
         assert 'pred_track_instances' in img_data_sample
         if self.use_postprocess:
-            pred_instances = img_data_sample['pred_track_instances']
-            pred_tracks = [
-                pred_instances['bboxes'][i]
-                for i in range(len(pred_instances['bboxes']))
-            ]
+            pred_tracks = to_numpy(img_data_sample['pred_track_instances']['bboxes'])
         else:
-            pred_instances = img_data_sample['pred_track_instances']
-            pred_tracks = [
-                np.array([
-                    frame_id + 1, pred_instances['instances_id'][i].cpu(),
-                    pred_instances['bboxes'][i][0].cpu(),
-                    pred_instances['bboxes'][i][1].cpu(),
-                    (pred_instances['bboxes'][i][2] -
-                     pred_instances['bboxes'][i][0]).cpu(),
-                    (pred_instances['bboxes'][i][3] -
-                     pred_instances['bboxes'][i][1]).cpu(),
-                    pred_instances['scores'][i].cpu()
-                ]) for i in range(len(pred_instances['instances_id']))
-            ]
+            pred = img_data_sample['pred_track_instances']
+            boxes = to_numpy(pred['bboxes']).copy()
+            boxes[:, 2:] -= boxes[:, :2]
+            ids, scores = to_numpy(pred['instances_id']), to_numpy(pred['scores'])
+            pred_tracks = np.column_stack((np.full(len(ids), frame_id + 1), ids, boxes, scores))
         self.seq_info[video]['pred_tracks'].extend(pred_tracks)
 
     def process_image(self, data_samples, video_len):
@@ -269,9 +243,7 @@ class MOTChallengeMetric(BaseVideoMetric):
                     f.writelines(line)
             info['gt_tracks'].clear()
         # save seq info
-        with open(self.seqmap, 'a') as f:
-            f.write(seq + '\n')
-            f.close()
+        # The rank-zero evaluator writes the complete sequence map after gathering.
 
     def compute_metrics(self, results: list = None) -> dict:
         """Compute the metrics from processed results.
@@ -303,7 +275,7 @@ class MOTChallengeMetric(BaseVideoMetric):
         dataset = [trackeval.datasets.MotChallenge2DBox(dataset_config)]
         metrics = [
             getattr(trackeval.metrics,
-                    metric)(dict(METRICS=[metric], THRESHOLD=0.5))
+                    metric)(dict(METRICS=[metric], THRESHOLD=self.track_iou_thr))
             for metric in self.metrics
         ]
         output_res, _ = evaluator.evaluate(dataset, metrics)
@@ -363,6 +335,8 @@ class MOTChallengeMetric(BaseVideoMetric):
         self.seq_info = all_seq_info
 
         if is_main_process():
+            with open(self.seqmap, 'w') as handle:
+                handle.write('name\n' + ''.join(seq + '\n' for seq in self.seq_info))
             _metrics = self.compute_metrics()  # type: ignore
             # Add prefix to metric names
             if self.prefix:
@@ -378,6 +352,8 @@ class MOTChallengeMetric(BaseVideoMetric):
 
         # reset the results list
         self.results.clear()
+        self.seq_info = defaultdict(
+            lambda: dict(seq_length=-1, gt_tracks=[], pred_tracks=[]))
         return metrics[0]
 
     def get_dataset_cfg(self, gt_folder: str, tracker_folder: str):

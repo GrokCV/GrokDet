@@ -55,6 +55,7 @@ PYTORCH_CATALOG_MODULES: Dict[str, str] = {
 
 JITTOR_CATALOG_MODULES: Dict[str, str] = {
     **COMMON_CATALOG_MODULES,
+    'runtime.task_hooks': 'runtime.task_hooks.jittor_hooks',
     'datasets.transforms': 'datasets.numpy_transforms',
     'models.detectors': 'models_jt.detectors',
     'models.mot': 'models_jt.mot',

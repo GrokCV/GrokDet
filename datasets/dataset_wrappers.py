@@ -57,8 +57,12 @@ class MultiImageMixDataset:
                 self.pipeline_types.append(transform['type'])
                 transform = build_transform(transform)
                 self.pipeline.append(transform)
+            elif callable(transform):
+                # The explicit dataset builder may already have assembled it.
+                self.pipeline_types.append(type(transform).__name__)
+                self.pipeline.append(transform)
             else:
-                raise TypeError('pipeline must be a dict')
+                raise TypeError('pipeline entries must be config dicts or callables')
 
         self.dataset: BaseDataset
         if isinstance(dataset, dict):

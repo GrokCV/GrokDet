@@ -8,8 +8,9 @@ from .retinanet import RetinaNet
 from .single_stage import SingleStageDetector
 from .two_stage import TwoStageDetector
 from .yolact import YOLACT
+from .yolox import YOLOX
 
 __all__ = [
     'SingleStageDetector', 'TwoStageDetector', 'FCOS', 'FasterRCNN',
-    'RetinaNet', 'DINO', 'GroundingDINO', 'MaskRCNN', 'PanopticFPN', 'YOLACT'
+    'RetinaNet', 'DINO', 'GroundingDINO', 'MaskRCNN', 'PanopticFPN', 'YOLACT', 'YOLOX'
 ]

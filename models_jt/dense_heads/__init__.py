@@ -5,8 +5,9 @@ from .retina_head import RetinaHead
 from .rpn_head import RPNHead
 from .yolact_head import YOLACTHead
 from .yolact_protonet import YOLACTProtonet
+from .yolox_head import YOLOXHead
 
 __all__ = [
     'FCOSHead', 'RPNHead', 'RetinaHead', 'DINOHead', 'GroundingDINOHead',
-    'ContrastiveEmbed', 'YOLACTHead', 'YOLACTProtonet'
+    'ContrastiveEmbed', 'YOLACTHead', 'YOLACTProtonet', 'YOLOXHead'
 ]

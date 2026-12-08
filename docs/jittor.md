@@ -6,7 +6,7 @@ GrokDet 的 Jittor 后端在 `models_jt/` 中与 PyTorch 后端（`models/`）�
 
 - **目录分层**：`models_jt/` 与 `models/` 一一对应，涵盖 `backbones`、`necks`、`dense_heads`、`roi_heads`、`seg_heads`、`language_models`、`layers`、`losses`、`ops`、`task_modules`、`detectors`、`mot`、`trackers`、`reid`、`data_preprocessors`。
 - **运行时能力**：支持 `jittor.dataset.Dataset` 多进程加载、`accumulative_counts` 梯度累积、`AmpOptimWrapper`（映射 `jt.flags.amp_level`）、`mpirun` MPI 分布式训练，以及迭代/周期粒度的断点恢复（完整恢复模型、优化器、调度器、计数与数据 RNG 状态）。
-- **权重与检查点**：周期检查点由原生 `jt.save` 写出（兼容 `.pth`/`.pkl` 后缀）；`load_checkpoint` 可通过 `jt.load` 直接读取键名对齐的 PyTorch `.pth` 权重或 Jittor `.pkl`/`.pth` 检查点，也可使用 `tools/convert_checkpoint.py` 完成离线导出与形状校验。
+- **权重与检查点**：周期检查点由原生 `jt.save` 写出（兼容 `.pth`/`.pkl` 后缀）；`load_checkpoint` 可直接读取键名对齐的 PyTorch `.pth`（ZIP 和旧序列化格式）及 Jittor 检查点，无需安装 PyTorch。也可使用 `tools/convert_checkpoint.py` 完成离线导出与形状校验。
 
 ---
 
@@ -52,17 +52,39 @@ GrokDet 的 Jittor 后端在 `models_jt/` 中与 PyTorch 后端（`models/`）�
 
 ## 4. 多目标跟踪（MOT17）
 
-支持 **SORT**、**DeepSORT**（含原生 Jittor ResNet50 ReID 特征提取与批量 `grid_sample` 裁剪）与 **ByteTrack** 的跟踪推理，检测框回放可直接复用各算法原有的 MOT17 配置。
+支持 **SORT / DeepSORT + Faster R-CNN**、**ByteTrack + YOLOX** 的端到端跟踪推理，以及检测框回放。Faster R-CNN 和 ReID 可独立训练；ByteTrack 可使用原有配置训练 YOLOX 并验证跟踪指标。
 
 ### 依赖与当前边界
 
 ```bash
 pip install motmetrics lap scikit-learn
+pip install trackeval==1.1.0 --no-deps
 ```
 
-- **支持范围**：加载配置后、构建模型前设置 `cfg.model.detector = None`，采用检测框回放模式（向每帧 `DetDataSample.pred_instances` 注入原图 `xyxy` 检测结果），验证范围为跟踪与 ReID 推理；端到端检测+跟踪与 YOLOX 尚未纳入验证，ReID 暂不包含训练分支与损失。
+- **训练链路**：YOLOX 包含 CSPDarknet、PAFPN、解耦检测头、SimOTA、分类/objectness/IoU/L1 损失，支持 Mosaic、MixUp、RandomAffine、HSV、多尺度 batch resize、AMP、EMA 和后期模式切换。ReID 包含分类器、CE 和 batch-hard triplet loss，支持 ImageNet 骨干初始化和完整 ReID 权重。
+- **验证范围**：使用真实 MOT17 小数据完成训练、验证、独立 `test.py`、保存和恢复；YOLOX-X 还与 PyTorch 对照检测输出及损失/梯度。未验证完整训练周期收敛、全部 YOLOX 变体或多卡训练；OCSORT、StrongSORT、QDTrack 不在此次支持范围内。
+- **依赖**：保持 `numpy<2.0`。TrackEval 用于 HOTA/CLEAR/Identity 指标；`format_only=True` 导出结果时不需要 TrackEval。
 - **实现说明**：IoU 与距离计算在 Jittor 中执行，卡尔曼滤波与线性分配（SORT 使用 `motmetrics`，ByteTrack 使用 `lap.lapjv`）保留在 CPU NumPy/SciPy，不依赖 PyTorch。
 - **输入约定**：每段视频首帧 `frame_id=0` 以重置轨迹；`scale_factor` 将原图坐标映射至输入图；DeepSORT 需传入真实 BGR `uint8` 帧，可通过 `cfg.model.reid.init_cfg.checkpoint` 指定 OpenMMLab `.pth` 或转换后的 Jittor `.pkl` ReID 权重。
+
+### 训练、测试与恢复
+
+先在继承配置中设置实际数据路径；ByteTrack 原配置同时使用 MOT17 和 CrowdHuman。SORT/DeepSORT 的组合配置用于推理，检测器和 ReID 分别训练：
+
+```bash
+export GROKDET_BACKEND=jittor
+python train.py configs/sort/faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py --device cuda
+python train.py configs/reid/reid_r50_8xb32-6e_mot17train80_test-mot17val20.py --device cuda
+python train.py configs/bytetrack/bytetrack_yolox_x_8xb4-amp-80e_crowdhuman-mot17halftrain_test-mot17halfval.py --device cuda
+# SORT / DeepSORT 使用子模块 init_cfg 时可以省略顶层 checkpoint。
+python test.py configs/sort/sort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py --device cuda
+python test.py <bytetrack_config.py> <epoch_N.pth> --strict --device cuda
+python train.py <bytetrack_config.py> --resume-from <epoch_N.pth> --device cuda
+```
+
+EMA 检查点的 `state_dict` 保存推理用的平均权重；恢复训练时同时恢复原始参数、优化器、EMA 步数及多尺度缩放状态。直接加载完整 ByteTrack 官方权重时，旧格式 `ema_*` 缓冲仅在匹配模型参数及形状后忽略。跨后端做严格 FP32 数值对照可设置 `NVIDIA_TF32_OVERRIDE=0`，以排除 Ampere GPU 的 TF32 舍入差异。
+
+回归测试：Jittor 环境运行 `python -m pytest -q tests/test_jittor_tracking_training.py tests/test_tracking_shared.py`；PyTorch 环境运行 `GROKDET_BACKEND=pytorch python -m pytest -q tests/test_tracking_shared.py`。PyTorch 序列化测试使用临时目录，不提交权重文件。
 
 ### 最小推理示例
 

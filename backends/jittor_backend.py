@@ -406,9 +406,9 @@ class JtBaseModel(jt.Module):
     def train(self):
         super().train()
         # Jittor changes submodules' is_train flags without calling their train().
-        backbone = getattr(self, 'backbone', None)
-        if hasattr(backbone, 'freeze'):
-            backbone.freeze()
+        for module in self.modules():
+            if hasattr(module, 'freeze'):
+                module.freeze()
         return self
 
     def forward(self, inputs, data_samples=None, mode: str = 'tensor'):
@@ -416,6 +416,31 @@ class JtBaseModel(jt.Module):
 
     def init_weights(self) -> None:
         if self._is_init:
+            return
+        configs = self.init_cfg if isinstance(self.init_cfg, list) else [self.init_cfg]
+        pretrained = [cfg for cfg in configs if cfg and cfg.get('type') == 'Pretrained']
+        if pretrained:
+            # A model checkpoint takes precedence over backbone initialization.
+            # Initialize trainable heads (e.g. changed class counts), but do
+            # not download a second pretrained backbone underneath it.
+            def initialize_local(module):
+                child_cfg = getattr(module, 'init_cfg', None)
+                child_cfgs = child_cfg if isinstance(child_cfg, list) else [child_cfg]
+                if any(cfg and cfg.get('type') == 'Pretrained' for cfg in child_cfgs):
+                    return
+                if isinstance(module, JtBaseModel):
+                    for child in module.children():
+                        initialize_local(child)
+                elif hasattr(module, 'init_weights'):
+                    module.init_weights()
+            for module in self.children():
+                initialize_local(module)
+            for cfg in pretrained:
+                self.load_report = {}
+                load_checkpoint(self, cfg['checkpoint'],
+                                strict=cfg.get('strict', False),
+                                prefix=cfg.get('prefix'), report=self.load_report)
+            self._is_init = True
             return
         for module in self.children():
             if hasattr(module, 'init_weights'):
@@ -744,25 +769,39 @@ def save_checkpoint(model: jt.Module,
             os.unlink(temp_name)
 
 
+def read_checkpoint(filename: str) -> Dict[str, Any]:
+    """Read native, ZIP PyTorch and legacy PyTorch checkpoints without torch."""
+    from .torch_checkpoint import load_torch_checkpoint
+    filename = str(filename)
+    if filename.startswith(('http://', 'https://')):
+        from urllib.parse import urlparse
+        from jittor_utils.misc import download_url_to_local
+        basename = os.path.basename(urlparse(filename).path)
+        download_url_to_local(filename, basename, jt.compiler.ck_path, None)
+        filename = os.path.join(jt.compiler.ck_path, basename)
+    if not os.path.isfile(filename):
+        raise FileNotFoundError(f'Checkpoint file not found: {filename}')
+    with open(filename, 'rb') as handle:
+        magic = handle.read(4)
+        handle.seek(0)
+        if magic == b'PK\x03\x04':
+            return load_torch_checkpoint(filename, zip_format=True)
+        payload = pickle.load(handle)
+    if isinstance(payload, int) and payload == 0x1950a86a20f9469cfc6c:
+        # torch.save(_use_new_zipfile_serialization=False) starts with this
+        # magic integer, followed by metadata and tensor storages.
+        return load_torch_checkpoint(filename)
+    return payload
+
+
 def load_checkpoint(model: jt.Module,
                     filename: str,
                     map_location: str = 'cpu',
                     strict: bool = False,
-                    logger=None) -> Dict[str, Any]:
-    if not os.path.isfile(filename):
-        raise FileNotFoundError(f'Checkpoint file not found: {filename}')
-
-    with open(filename, 'rb') as f:
-        magic = f.read(4)
-
-    # Native jt.load reads both Jittor .pkl files and PyTorch ZIP .pth files
-    # without requiring PyTorch. For Jittor training checkpoints saved with a
-    # .pth extension (non-ZIP pickle), read with pickle directly.
-    if magic == b'PK\x03\x04' or not filename.endswith('.pth'):
-        checkpoint = jt.load(filename)
-    else:
-        with open(filename, 'rb') as f:
-            checkpoint = pickle.load(f)
+                    logger=None,
+                    prefix=None,
+                    report=None) -> Dict[str, Any]:
+    checkpoint = read_checkpoint(filename)
 
     if isinstance(checkpoint, dict) and 'state_dict' in checkpoint:
         raw_state = checkpoint['state_dict']
@@ -774,15 +813,29 @@ def load_checkpoint(model: jt.Module,
 
     model_state = model.state_dict()
     model_keys = set(model_state)
+    if prefix:
+        prefix = prefix.rstrip('.') + '.'
+        raw_state = {k[len(prefix):]: v for k, v in raw_state.items()
+                     if k.startswith(prefix)}
     state_dict = {
         _normalize_legacy_key(k, model_keys): v
         for k, v in raw_state.items()
     }
     ckpt_keys = set(state_dict.keys())
     missing = sorted(model_keys - ckpt_keys)
+    # Official MMTracking ByteTrack checkpoints contain legacy EMA buffers.
+    # Ignore only buffers with a matching live model parameter and shape.
+    ema_keys = {'ema_' + k.replace('.', '_'): k for k in model_keys}
+    ignored_ema = {k for k in ckpt_keys if k in ema_keys
+                   and tuple(state_dict[k].shape) == tuple(model_state[ema_keys[k]].shape)}
+    ema_counters = {'ema_' + k.removesuffix('running_mean').replace('.', '_') + 'num_batches_tracked'
+                    for k in model_keys if k.endswith('.running_mean')}
+    ignored_ema.update(k for k in ckpt_keys & ema_counters
+                       if np.size(to_numpy(state_dict[k])) == 1)
     unexpected = sorted(
         k for k in (ckpt_keys - model_keys)
         if k != 'num_batches_tracked' and not k.endswith('.num_batches_tracked')
+        and k not in ignored_ema
     )
 
     if strict and (missing or unexpected):
@@ -797,7 +850,7 @@ def load_checkpoint(model: jt.Module,
         if unexpected:
             logger.warning(f'Unexpected keys when loading {filename}: {unexpected[:10]}')
 
-    filtered = {}
+    filtered, incompatible = {}, []
     for name in model_keys.intersection(ckpt_keys):
         value = to_numpy(state_dict[name])
         expected_shape = tuple(model_state[name].shape)
@@ -807,11 +860,23 @@ def load_checkpoint(model: jt.Module,
             filtered[name] = value
             continue
         message = f'Checkpoint shape for {name}: {value.shape}, expected {expected_shape}'
+        incompatible.append(name)
         if strict:
             raise ValueError(message)
         if logger is not None:
             logger.warning(message)
+    if not filtered:
+        raise RuntimeError(f'No compatible model parameters found in {filename}')
+    if logger is None and (missing or unexpected or incompatible):
+        import warnings
+        warnings.warn(f'Partial checkpoint load from {filename}: '
+                      f'{len(missing)} missing, {len(unexpected)} unexpected, '
+                      f'{len(incompatible)} incompatible parameters.', stacklevel=2)
     model.load_parameters(filtered)
+    if report is not None:
+        report.update(checkpoint=str(filename), loaded=len(filtered), missing=missing,
+                      unexpected=unexpected, incompatible=incompatible,
+                      ignored_ema=sorted(ignored_ema))
     return checkpoint
 
 

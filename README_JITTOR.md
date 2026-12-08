@@ -27,6 +27,7 @@ Optional task dependencies:
 
 - **Panoptic FPN**: `pip install panopticapi`
 - **Multi-Object Tracking (MOT17)**: `pip install motmetrics lap scikit-learn`
+- **MOT metrics**: `pip install trackeval==1.1.0 --no-deps` after installing the dependencies above. Keep `numpy<2.0`; TrackEval is optional for `format_only=True`.
 
 ## 3. Select the Jittor Backend
 
@@ -39,7 +40,7 @@ python train.py configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py --device cuda
 
 ## 4. Convert PyTorch / MMDetection Checkpoints
 
-The Jittor runtime does not depend on PyTorch. `load_checkpoint` can load aligned `.pth` weights directly via `jt.load`, or you can convert official PyTorch/MMDetection `.pth` weights offline with `tools/convert_checkpoint.py` for strict shape/key verification:
+The Jittor runtime does not depend on PyTorch. `load_checkpoint` reads native Jittor checkpoints and aligned PyTorch `.pth` weights (ZIP and legacy serialization), including nested metadata and tensor storage strides. Model `init_cfg=dict(type='Pretrained', checkpoint=...)` loads the model weights before inference; a parent checkpoint takes precedence over backbone initialization. You can also convert official PyTorch/MMDetection weights offline:
 
 ```bash
 # Step 1 (PyTorch env): export tensors to .npz
@@ -85,6 +86,7 @@ For official reference weights, memory/precision tuning, segmentation details, M
 | **FCOS** | ✅ | ✅ | `configs/fcos/fcos_r50-caffe_fpn_gn-head_1x_coco.py` | ResNet + FPN + GN head |
 | **RetinaNet** | ✅ | ✅ | `configs/retinanet/retinanet_r50_fpn_1x_coco.py` | Single-stage anchor detector |
 | **Faster R-CNN** | ✅ | ✅ | `configs/faster_rcnn/faster-rcnn_r50_fpn_1x_coco.py` | Two-stage detector |
+| **YOLOX** | ✅ | ✅ | `configs/yolox/yolox_x_8xb8-300e_coco.py` | CSPDarknet + PAFPN + SimOTA; verified with ByteTrack YOLOX-X weights |
 | **DINO** | ✅ | ✅ | `configs/dino/dino-4scale_r50_8xb2-12e_coco.py` | 4-scale Transformer detector |
 | **Grounding DINO** | ✅ | ✅ | `configs/grounding_dino/grounding_dino_swin-t_finetune_16xb2_1x_coco.py` | Vision-language; requires BERT `vocab.txt` |
 
@@ -98,10 +100,10 @@ For official reference weights, memory/precision tuning, segmentation details, M
 
 ### Multi-Object Tracking
 
-For detection replay, load the reference config, set `cfg.model.detector = None` before building the model, and supply detections in each frame’s `pred_instances`. See the [MOT17 inference example](docs/jittor.md#最小推理示例).
+SORT and DeepSORT support Faster R-CNN detection followed by tracking; ByteTrack supports YOLOX detection, detector training and tracking evaluation. Training checks use short runs on real MOT17 subsets; they do not establish full-schedule convergence. For detection replay, set `cfg.model.detector = None` and supply each frame's `pred_instances`. See the [MOT17 guide](docs/jittor.md#4-多目标跟踪mot17).
 
 | Algorithm | Training | Inference | Reference Config | Notes |
 | :--- | :---: | :---: | :--- | :--- |
 | **SORT** | N/A | ✅ | `configs/sort/sort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py` | Training-free tracker (train detector separately); requires `motmetrics` |
-| **DeepSORT** | — | ✅ | `configs/deepsort/deepsort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py` | Detection-replay + Jittor ReID inference (ReID training not yet implemented); requires `motmetrics`, `scikit-learn` |
-| **ByteTrack** | — | ✅ | `configs/bytetrack/bytetrack_yolox_x_8xb4-80e_crowdhuman-mot17halftrain_test-mot17halfval.py` | Detection-replay inference (YOLOX not yet ported); requires `lap` |
+| **DeepSORT** | Separate detector/ReID | ✅ | `configs/deepsort/deepsort_faster-rcnn_r50_fpn_8xb2-4e_mot17halftrain_test-mot17halfval.py` | ReID CE + batch-hard triplet training uses `configs/reid/reid_r50_8xb32-6e_mot17train80_test-mot17val20.py`; requires `motmetrics`, `scikit-learn` |
+| **ByteTrack** | ✅ | ✅ | `configs/bytetrack/bytetrack_yolox_x_8xb4-amp-80e_crowdhuman-mot17halftrain_test-mot17halfval.py` | Native YOLOX, AMP, augmentation, EMA and checkpoint resume; requires `lap` |

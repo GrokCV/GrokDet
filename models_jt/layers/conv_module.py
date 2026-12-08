@@ -43,7 +43,7 @@ def build_activation_layer(act_cfg: dict) -> nn.Module:
         return nn.LeakyReLU(scale=float(cfg.get('negative_slope', 0.01)))
     if act_type == 'GELU':
         return nn.GELU()
-    if act_type == 'SiLU':
+    if act_type in ('SiLU', 'Swish'):
         return nn.SiLU()
     if act_type == 'Sigmoid':
         return nn.Sigmoid()
@@ -107,3 +107,17 @@ class ConvModule(nn.Module):
             elif layer == 'act' and activate and self.with_activation:
                 x = self.activate(x)
         return x
+
+
+class DepthwiseSeparableConvModule(nn.Module):
+    """Depthwise + pointwise blocks with MMCV-compatible parameter names."""
+    def __init__(self, in_channels, out_channels, kernel_size, stride=1,
+                 padding=0, **kwargs):
+        super().__init__()
+        self.depthwise_conv = ConvModule(in_channels, in_channels, kernel_size,
+                                         stride=stride, padding=padding,
+                                         groups=in_channels, **kwargs)
+        self.pointwise_conv = ConvModule(in_channels, out_channels, 1, **kwargs)
+
+    def execute(self, x):
+        return self.pointwise_conv(self.depthwise_conv(x))

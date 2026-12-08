@@ -2,7 +2,7 @@ import jittor as jt
 from jittor import nn
 import numpy as np
 
-from .data_preprocessor import BaseDataPreprocessor
+from .data_preprocessor import BaseDataPreprocessor, DetDataPreprocessor
 
 
 class TrackDataPreprocessor(BaseDataPreprocessor):
@@ -30,10 +30,18 @@ class TrackDataPreprocessor(BaseDataPreprocessor):
         self.reverse = bool(bgr_to_rgb or rgb_to_bgr)
         self.divisor = max(1, int(pad_size_divisor))
         self.pad_value = float(pad_value)
+        self.use_det_processor = use_det_processor
+        self.det_processor = DetDataPreprocessor(
+            mean=mean, std=std, bgr_to_rgb=bgr_to_rgb, rgb_to_bgr=rgb_to_bgr,
+            pad_size_divisor=pad_size_divisor, pad_value=pad_value,
+            batch_augments=batch_augments, **kwargs) if use_det_processor else None
 
     def execute(self, data, training=False):
         if training:
-            raise NotImplementedError('This migration provides MOT inference')
+            if self.use_det_processor:
+                return self.det_processor(data, training=True)
+            raise NotImplementedError(
+                'MOT detector training requires use_det_processor=True and PackDetInputs')
         images, samples = data['inputs'], data['data_samples']
         h = max(int(im.shape[-2]) for im in images)
         w = max(int(im.shape[-1]) for im in images)
