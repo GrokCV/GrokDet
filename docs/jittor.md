@@ -84,8 +84,6 @@ python train.py <bytetrack_config.py> --resume-from <epoch_N.pth> --device cuda
 
 EMA 检查点的 `state_dict` 保存推理用的平均权重；恢复训练时同时恢复原始参数、优化器、EMA 步数及多尺度缩放状态。直接加载完整 ByteTrack 官方权重时，旧格式 `ema_*` 缓冲仅在匹配模型参数及形状后忽略。跨后端做严格 FP32 数值对照可设置 `NVIDIA_TF32_OVERRIDE=0`，以排除 Ampere GPU 的 TF32 舍入差异。
 
-回归测试：Jittor 环境运行 `python -m pytest -q tests/test_jittor_tracking_training.py tests/test_tracking_shared.py`；PyTorch 环境运行 `GROKDET_BACKEND=pytorch python -m pytest -q tests/test_tracking_shared.py`。PyTorch 序列化测试使用临时目录，不提交权重文件。
-
 ### 最小推理示例
 
 ```python

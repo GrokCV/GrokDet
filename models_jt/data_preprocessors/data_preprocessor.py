@@ -128,7 +128,7 @@ class BatchSyncRandomResize(nn.Module):
     def execute(self, inputs, data_samples):
         import random
         from mmengine.logging import MessageHub
-        from mmengine.dist import broadcast_object_list, get_rank
+        from backends import broadcast_object_list, get_rank
         hub = MessageHub.get_current_instance()
         height, width = inputs.shape[-2:]
         size = tuple(hub.get_info(self._state_key) or (height, width))

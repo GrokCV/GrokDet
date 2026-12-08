@@ -20,7 +20,19 @@ _STORAGE_DTYPES = dict(DoubleStorage='float64',
                        CharStorage='int8',
                        ByteStorage='uint8',
                        BoolStorage='bool',
-                       BFloat16Storage='uint16')
+                       BFloat16Storage='bfloat16',
+                       ComplexFloatStorage='complex64',
+                       ComplexDoubleStorage='complex128')
+_TENSOR_DTYPES = {
+    *_STORAGE_DTYPES.values(), 'uint16', 'uint32', 'uint64'
+}
+
+
+def _numpy_dtype(name, byteorder):
+    # Keep the BF16 tag distinct from real uint16 tensors rebuilt by v3.
+    dtype = (np.dtype('uint16', metadata={'torch_dtype': 'bfloat16'})
+             if name == 'bfloat16' else np.dtype(name))
+    return dtype.newbyteorder(byteorder)
 
 
 def _rebuild_tensor(storage, offset, size, stride, *args):
@@ -35,6 +47,12 @@ def _rebuild_parameter(data, *args):
     return data
 
 
+def _rebuild_tensor_v3(storage, offset, size, stride, requires_grad,
+                       backward_hooks, dtype, metadata=None):
+    # v3 serializes raw bytes; offsets and strides are still in dtype elements.
+    return _rebuild_tensor(storage.view(dtype), offset, size, stride)
+
+
 class _Unpickler(pickle.Unpickler):
 
     def __init__(self, handle, storages, byteorder, archive=None, prefix=''):
@@ -43,11 +61,20 @@ class _Unpickler(pickle.Unpickler):
         self.archive, self.prefix = archive, prefix
 
     def find_class(self, module, name):
-        if module == 'torch' and name in _STORAGE_DTYPES:
-            return np.dtype(_STORAGE_DTYPES[name]).newbyteorder(self.byteorder)
+        if module in ('torch', 'torch.storage') and name == 'UntypedStorage':
+            return np.dtype('uint8')
+        if module == 'torch':
+            if name == 'Size':
+                return tuple
+            if name in _STORAGE_DTYPES:
+                return _numpy_dtype(_STORAGE_DTYPES[name], self.byteorder)
+            if name in _TENSOR_DTYPES:
+                return _numpy_dtype(name, self.byteorder)
         if module == 'torch._utils':
             if name in ('_rebuild_tensor', '_rebuild_tensor_v2'):
                 return _rebuild_tensor
+            if name == '_rebuild_tensor_v3':
+                return _rebuild_tensor_v3
             if name in ('_rebuild_parameter', '_rebuild_parameter_with_state'):
                 return _rebuild_parameter
         return super().find_class(module, name)
@@ -72,9 +99,8 @@ class _Unpickler(pickle.Unpickler):
 
 
 def _convert_bfloat16(value):
-    # BFloat16Storage is the only unsigned 16-bit Torch storage type here.
-    if isinstance(value, np.ndarray
-                  ) and value.dtype.kind == 'u' and value.dtype.itemsize == 2:
+    if (isinstance(value, np.ndarray)
+            and (value.dtype.metadata or {}).get('torch_dtype') == 'bfloat16'):
         return (value.astype(np.uint32) << 16).view(np.float32)
     if isinstance(value, dict):
         for key in value:
