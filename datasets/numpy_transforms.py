@@ -1,12 +1,15 @@
 """Detection and segmentation transforms using NumPy boxes until preprocessing."""
 import numpy as np
 
-from datasets.transforms.formatting import PackDetInputs
+from datasets.transforms.formatting import PackDetInputs, PackReIDInputs, PackTrackInputs
+from datasets.transforms.frame_sampling import UniformRefFrameSample
 from datasets.transforms.loading import LoadAnnotations as DetectionAnnotations
 from datasets.transforms.loading import LoadPanopticAnnotations as PanopticAnnotations
+from datasets.transforms.loading import LoadTrackAnnotations
 from mmcv.image import bgr2hsv, hsv2bgr, imresize
 from mmcv.transforms import BaseTransform, LoadImageFromFile
 from mmcv.transforms import RandomFlip as MMCVRandomFlip, Resize as MMCVResize
+from .numpy_mix_transforms import Mosaic, MixUp, RandomAffine, YOLOXHSVRandomAug
 
 
 class LoadAnnotations(DetectionAnnotations):
@@ -53,7 +56,8 @@ class RandomFlip(MMCVRandomFlip):
 class RandomCrop(BaseTransform):
     """Crop COCO images and their aligned NumPy annotations for DINO training."""
 
-    def __init__(self, crop_size, crop_type='absolute', allow_negative_crop=False):
+    def __init__(self, crop_size, crop_type='absolute', allow_negative_crop=False,
+                 bbox_clip_border=True):
         if crop_type not in ('absolute', 'absolute_range'):
             raise ValueError(f'Unsupported detection crop type: {crop_type}')
         self.crop_size = tuple(crop_size)
@@ -61,6 +65,7 @@ class RandomCrop(BaseTransform):
             raise ValueError(f'Invalid crop size: {crop_size}')
         self.crop_type = crop_type
         self.allow_negative_crop = allow_negative_crop
+        self.bbox_clip_border = bool(bbox_clip_border)
 
     def transform(self, results):
         height, width = results['img'].shape[:2]
@@ -69,15 +74,19 @@ class RandomCrop(BaseTransform):
             h = np.random.randint(min(height, first), min(height, second) + 1)
             w = np.random.randint(min(width, first), min(width, second) + 1)
         else:
-            h, w = min(height, second), min(width, first)
+            h, w = min(height, first), min(width, second)
         y = np.random.randint(height - h + 1)
         x = np.random.randint(width - w + 1)
         masks = results.get('gt_masks')
         if results.get('gt_bboxes') is not None:
             boxes = results['gt_bboxes'].copy()
-            boxes[:, ::2] = np.clip(boxes[:, ::2] - x, 0, w)
-            boxes[:, 1::2] = np.clip(boxes[:, 1::2] - y, 0, h)
-            keep = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+            boxes -= np.array([x, y, x, y], dtype=boxes.dtype)
+            if self.bbox_clip_border:
+                boxes[:, ::2] = np.clip(boxes[:, ::2], 0, w)
+                boxes[:, 1::2] = np.clip(boxes[:, 1::2], 0, h)
+            keep = ((boxes[:, 0] < w) & (boxes[:, 1] < h)
+                    & (boxes[:, 2] > 0) & (boxes[:, 3] > 0)
+                    & (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1]))
             if not self.allow_negative_crop and not keep.any():
                 return None
             results['gt_bboxes'] = boxes[keep]
@@ -354,4 +363,6 @@ class MinIoURandomCrop(BaseTransform):
 __all__ = ['LoadImageFromFile', 'LoadAnnotations', 'Resize', 'RandomFlip',
            'PackDetInputs', 'LoadPanopticAnnotations', 'FixScaleResize',
            'RandomCrop', 'FilterAnnotations', 'PhotoMetricDistortion',
-           'Expand', 'MinIoURandomCrop']
+           'Expand', 'MinIoURandomCrop', 'PackTrackInputs', 'PackReIDInputs',
+           'LoadTrackAnnotations', 'UniformRefFrameSample', 'Mosaic', 'MixUp',
+           'RandomAffine', 'YOLOXHSVRandomAug']

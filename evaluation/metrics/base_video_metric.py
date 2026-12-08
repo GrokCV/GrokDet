@@ -6,11 +6,7 @@ import tempfile
 import warnings
 from typing import Optional, Sequence
 
-try:
-    import torch
-except ImportError:
-    torch = None
-from mmengine.dist import (barrier, broadcast, broadcast_object_list,
+from mmengine.dist import (barrier, broadcast_object_list,
                            get_dist_info, is_main_process)
 from mmengine.evaluator import BaseMetric
 from mmengine.utils import mkdir_or_exist
@@ -142,17 +138,12 @@ def collect_tracking_results_cpu(result_part: list,
 
     # create a tmp dir if it is not specified
     if tmpdir is None:
-        MAX_LEN = 512
-        # 32 is whitespace
-        dir_tensor = torch.full((MAX_LEN, ), 32, dtype=torch.uint8)
+        paths = [None]
         if rank == 0:
             mkdir_or_exist('.dist_test')
-            tmpdir = tempfile.mkdtemp(dir='.dist_test')
-            tmpdir = torch.tensor(
-                bytearray(tmpdir.encode()), dtype=torch.uint8)
-            dir_tensor[:len(tmpdir)] = tmpdir
-        broadcast(dir_tensor, 0)
-        tmpdir = dir_tensor.numpy().tobytes().decode().rstrip()
+            paths[0] = tempfile.mkdtemp(dir='.dist_test')
+        broadcast_object_list(paths)
+        tmpdir = paths[0]
     else:
         mkdir_or_exist(tmpdir)
 

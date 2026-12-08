@@ -35,6 +35,7 @@ class DetDataPreprocessor(BaseDataPreprocessor):
                  mask_pad_value: int = 0,
                  pad_seg: bool = False,
                  seg_pad_value: int = 255,
+                 batch_augments=None,
                  **kwargs) -> None:
         super().__init__()
         if bgr_to_rgb and rgb_to_bgr:
@@ -55,6 +56,10 @@ class DetDataPreprocessor(BaseDataPreprocessor):
         self.mask_pad_value = mask_pad_value
         self.pad_seg = bool(pad_seg)
         self.seg_pad_value = seg_pad_value
+        from utils.builder import build_from_config
+        self.batch_augments = nn.ModuleList([
+            build_from_config(cfg, ['models.data_preprocessors'])
+            for cfg in (batch_augments or [])])
 
     def execute(self, data, training=False):
         images = data['inputs']
@@ -100,4 +105,54 @@ class DetDataPreprocessor(BaseDataPreprocessor):
                 padded[:, :segmentation.shape[1], :segmentation.shape[2]] = segmentation
                 sample.gt_sem_seg = PixelData(
                     sem_seg=padded, metainfo=sample.gt_sem_seg.metainfo)
-        return dict(inputs=jt.stack(outputs, dim=0), data_samples=samples)
+        inputs = jt.stack(outputs, dim=0)
+        if training:
+            for augment in self.batch_augments:
+                inputs, samples = augment(inputs, samples)
+        return dict(inputs=inputs, data_samples=samples)
+
+
+class BatchSyncRandomResize(nn.Module):
+    """YOLOX multi-scale batches; chosen size survives checkpoint resume."""
+
+    def __init__(self, random_size_range, interval=10, size_divisor=32):
+        super().__init__()
+        if interval < 1 or size_divisor < 1:
+            raise ValueError('Resize interval and size_divisor must be positive')
+        self.size_range = tuple(round(x / size_divisor) for x in random_size_range)
+        if not 0 < self.size_range[0] <= self.size_range[1]:
+            raise ValueError('Invalid random_size_range')
+        self.interval, self.divisor = interval, size_divisor
+        self._state_key = 'jittor_batch_resize/' + repr((self.size_range, interval, size_divisor))
+
+    def execute(self, inputs, data_samples):
+        import random
+        from mmengine.logging import MessageHub
+        from backends import broadcast_object_list, get_rank
+        hub = MessageHub.get_current_instance()
+        height, width = inputs.shape[-2:]
+        size = tuple(hub.get_info(self._state_key) or (height, width))
+        sy, sx = size[0] / height, size[1] / width
+        if sy != 1 or sx != 1:
+            inputs = nn.interpolate(inputs, size=size, mode='bilinear', align_corners=False)
+            for sample in data_samples:
+                sample.set_metainfo(dict(
+                    img_shape=(int(sample.img_shape[0] * sy), int(sample.img_shape[1] * sx)),
+                    pad_shape=(int(sample.pad_shape[0] * sy), int(sample.pad_shape[1] * sx)),
+                    batch_input_shape=size))
+                for field in ('gt_instances', 'ignored_instances'):
+                    if field in sample:
+                        instances = sample.get(field)
+                        boxes = instances.bboxes
+                        scale = np.array([sx, sy, sx, sy], dtype=np.float32)
+                        instances.bboxes = boxes * (jt.array(scale) if isinstance(boxes, jt.Var) else scale)
+        if ((hub.get_info('iter') or 0) + 1) % self.interval == 0:
+            next_size = [None]
+            if get_rank() == 0:
+                units = random.randint(*self.size_range)
+                next_size[0] = (self.divisor * units,
+                                self.divisor * max(1, int(width / height * units)))
+            broadcast_object_list(next_size)
+            size = tuple(next_size[0])
+        hub.update_info(self._state_key, size)
+        return inputs, data_samples

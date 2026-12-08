@@ -9,13 +9,15 @@ class IoULoss(nn.Module):
                  mode: str = 'iou',
                  eps: float = 1e-6,
                  loss_weight: float = 1.0,
+                 reduction: str = 'mean',
                  **kwargs) -> None:
         super().__init__()
-        if mode not in ('iou', 'giou'):
+        if mode not in ('iou', 'giou', 'linear', 'square', 'log'):
             raise ValueError(f'Unsupported IoULoss mode: {mode!r}')
         self.mode = mode
         self.eps = float(eps)
         self.loss_weight = float(loss_weight)
+        self.reduction = reduction
 
     def execute(self,
                 pred: jt.Var,
@@ -69,12 +71,18 @@ class IoULoss(nn.Module):
             else:
                 loss = -iou.maximum(self.eps).log()
 
+        if self.mode == 'linear':
+            loss = 1 - iou
+        elif self.mode == 'square':
+            loss = 1 - iou ** 2
         if weight is not None:
             loss = loss * weight
         if avg_factor is not None:
             denom = avg_factor.maximum(self.eps) if isinstance(avg_factor, jt.Var) else max(float(avg_factor), self.eps)
             return self.loss_weight * loss.sum() / denom
-        return self.loss_weight * loss.mean()
+        if self.reduction == 'none':
+            return self.loss_weight * loss
+        return self.loss_weight * (loss.sum() if self.reduction == 'sum' else loss.mean())
 
 
 class GIoULoss(IoULoss):

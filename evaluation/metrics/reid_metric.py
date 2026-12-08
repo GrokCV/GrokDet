@@ -2,10 +2,7 @@
 from typing import Optional, Sequence, Union
 
 import numpy as np
-try:
-    import torch
-except ImportError:
-    torch = None
+import backends
 from mmengine.evaluator import BaseMetric
 
 
@@ -65,12 +62,10 @@ class ReIDMetrics(BaseMetric):
         """
         for data_sample in data_samples:
             pred_feature = data_sample['pred_feature']
-            assert isinstance(pred_feature, torch.Tensor)
-            gt_label = data_sample.get('gt_label', data_sample['gt_label'])
-            assert isinstance(gt_label['label'], torch.Tensor)
+            gt_label = data_sample['gt_label']
             result = dict(
-                pred_feature=pred_feature.data.cpu(),
-                gt_label=gt_label['label'].cpu())
+                pred_feature=backends.to_numpy(pred_feature),
+                gt_label=backends.to_numpy(gt_label['label']))
             self.results.append(result)
 
     def compute_metrics(self, results: list) -> dict:
@@ -86,14 +81,12 @@ class ReIDMetrics(BaseMetric):
         # NOTICE: don't access `self.results` from the method.
         metrics = {}
 
-        pids = torch.cat([result['gt_label'] for result in results]).numpy()
-        features = torch.stack([result['pred_feature'] for result in results])
+        pids = np.concatenate([result['gt_label'].reshape(-1) for result in results])
+        features = np.stack([result['pred_feature'] for result in results])
 
-        n, c = features.size()
-        mat = torch.pow(features, 2).sum(dim=1, keepdim=True).expand(n, n)
-        distmat = mat + mat.t()
-        distmat.addmm_(features, features.t(), beta=1, alpha=-2)
-        distmat = distmat.numpy()
+        n, c = features.shape
+        mat = (features ** 2).sum(axis=1, keepdims=True)
+        distmat = mat + mat.T - 2 * features @ features.T
 
         indices = np.argsort(distmat, axis=1)
         matches = (pids[indices] == pids[:, np.newaxis]).astype(np.int32)
@@ -103,7 +96,7 @@ class ReIDMetrics(BaseMetric):
         num_valid_q = 0.
         for q_idx in range(n):
             # remove self
-            raw_cmc = matches[q_idx][1:]
+            raw_cmc = matches[q_idx][indices[q_idx] != q_idx]
             if not np.any(raw_cmc):
                 # this condition is true when query identity
                 # does not appear in gallery
@@ -134,6 +127,6 @@ class ReIDMetrics(BaseMetric):
             metrics['mAP'] = np.around(mAP, decimals=3)
         if 'CMC' in self.metrics:
             for rank in self.metric_options['rank_list']:
-                metrics[f'R{rank}'] = np.around(all_cmc[rank - 1], decimals=3)
+                metrics[f'R{rank}'] = np.around(all_cmc[min(rank, len(all_cmc)) - 1], decimals=3)
 
         return metrics

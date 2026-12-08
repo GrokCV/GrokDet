@@ -37,8 +37,14 @@ class _JtParamScheduler:
                               *args,
                               begin: int = 0,
                               end: int = INF,
+                              by_epoch: bool = True,
                               epoch_length: int = 1,
                               **kwargs):
+        if not by_epoch:
+            raise ValueError('Only epoch-based schedulers can be converted.')
+        if epoch_length is None or epoch_length <= 0:
+            raise ValueError('epoch_length must be positive when converting '
+                             'an epoch-based scheduler.')
         iter_begin = int(begin) * int(epoch_length)
         iter_end = INF if end is None or end == INF else int(end) * int(epoch_length)
         if 'milestones' in kwargs:
@@ -168,6 +174,44 @@ class LinearLR(_JtParamScheduler):
         return [v * factor for v in self._current_values()]
 
 
+class QuadraticWarmupLR(_JtParamScheduler):
+    """Warm up learning rates quadratically over ``[begin, end)``."""
+
+    def __init__(self,
+                 optimizer,
+                 begin: int = 0,
+                 end: int = INF,
+                 last_step: int = -1,
+                 by_epoch: bool = True,
+                 verbose: bool = False) -> None:
+        if end is None or end >= INF:
+            raise ValueError('`end` must be finite for QuadraticWarmupLR.')
+        if not 0 <= int(begin) < int(end):
+            raise ValueError('QuadraticWarmupLR requires 0 <= begin < end.')
+        self.total_iters = int(end) - int(begin)
+        super().__init__(
+            optimizer,
+            param_name='lr',
+            begin=begin,
+            end=end,
+            last_step=last_step,
+            by_epoch=by_epoch,
+            verbose=verbose)
+
+    def _get_value(self) -> List[float]:
+        # Add successive odd increments to match MMEngine's chainable rule.
+        increments = [
+            base * (2 * self.last_step + 1) / self.total_iters**2
+            for base in self.base_values
+        ]
+        if self.last_step == 0:
+            return increments
+        return [
+            current + increment
+            for current, increment in zip(self._current_values(), increments)
+        ]
+
+
 class MultiStepLR(_JtParamScheduler):
     """Decay learning rate by gamma at each milestone."""
 
@@ -245,6 +289,7 @@ class CosineAnnealingLR(_JtParamScheduler):
 __all__ = [
     'ConstantLR',
     'LinearLR',
+    'QuadraticWarmupLR',
     'MultiStepLR',
     'CosineAnnealingLR',
 ]
