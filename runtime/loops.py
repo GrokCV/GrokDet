@@ -1,27 +1,96 @@
 """Train and validation loops for the lightweight runtime."""
 
-from typing import Iterator
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import backends
+from mmengine.hooks.checkpoint_hook import CheckpointHook
+from mmengine.hooks.logger_hook import LoggerHook
 
 from .builders import (build_val_evaluator, process_eval_batch,
                        reset_evaluator_results, resolve_evaluation_size,
                        set_epoch_for_dataloader, set_evaluator_dataset_meta)
-from .common import (get_configured_metric, require_dataset_meta,
-                     tensor_to_float)
+from .common import (get_configured_metric, require_dataset_meta)
 
 
-def run_train_step(runner, data_batch, epoch, global_iter):
+class _DeferredScalarBuffer:
+    """Batch GPU scalar tensors across iterations to avoid per-iter CUDA syncs."""
+
+    def __init__(self, max_pending: int = 50) -> None:
+        self.max_pending = max(1, int(max_pending))
+        self._records: List[Tuple[List[str], List[Any], float]] = []
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    def record(self, log_vars: Dict[str, Any], lr: float) -> None:
+        names = list(log_vars.keys())
+        values = [backends.detach_scalar(log_vars[name]) for name in names]
+        self._records.append((names, values, float(lr)))
+
+    def flush(self, message_hub) -> float:
+        if not self._records:
+            return 0.0
+        flat_values: List[Any] = []
+        for _, values, _ in self._records:
+            flat_values.extend(values)
+        floats = backends.batch_tensors_to_floats(flat_values)
+
+        loss_sum = 0.0
+        cursor = 0
+        for names, values, lr in self._records:
+            count = len(values)
+            record_floats = floats[cursor:cursor + count]
+            cursor += count
+            for name, fval in zip(names, record_floats):
+                message_hub.update_scalar(f'train/{name}', fval)
+                if name == 'loss':
+                    loss_sum += fval
+            message_hub.update_scalar('train/lr', lr)
+
+        self._records.clear()
+        return loss_sum
+
+
+def _resolve_flush_intervals(runner) -> Tuple[int, Optional[int]]:
+    logger_interval = 1
+    ckpt_iter_interval = None
+    hook_manager = getattr(runner, 'hook_manager', None)
+    if hook_manager is not None:
+        if hook_manager.has_hook_type(LoggerHook):
+            logger_interval = max(
+                1, int(getattr(hook_manager.get_hook(LoggerHook), 'interval', 1)))
+        if hook_manager.has_hook_type(CheckpointHook):
+            ckpt_hook = hook_manager.get_hook(CheckpointHook)
+            if not bool(getattr(ckpt_hook, 'by_epoch', True)):
+                ckpt_iter_interval = max(
+                    1, int(getattr(ckpt_hook, 'interval', 1)))
+    return logger_interval, ckpt_iter_interval
+
+
+def run_train_step(runner,
+                   data_batch,
+                   epoch,
+                   global_iter,
+                   scalar_buffer: Optional[_DeferredScalarBuffer] = None):
     runner.message_hub.update_info('epoch', epoch)
     runner.message_hub.update_info('iter', global_iter)
 
     log_vars = runner.model.train_step(data_batch, runner.optim_wrapper)
-    for name, value in log_vars.items():
-        runner.message_hub.update_scalar(f'train/{name}', tensor_to_float(value))
-    runner.message_hub.update_scalar('train/lr',
-                                     runner.optim_wrapper.get_lr()['lr'][0])
+    lr = float(runner.optim_wrapper.get_lr()['lr'][0])
 
-    return log_vars, tensor_to_float(log_vars['loss'])
+    if scalar_buffer is not None:
+        scalar_buffer.record(log_vars, lr)
+        return log_vars, 0.0
+
+    names = list(log_vars.keys())
+    floats = backends.batch_tensors_to_floats([log_vars[name] for name in names])
+    loss_value = 0.0
+    for name, fval in zip(names, floats):
+        runner.message_hub.update_scalar(f'train/{name}', fval)
+        if name == 'loss':
+            loss_value = fval
+    runner.message_hub.update_scalar('train/lr', lr)
+    return log_vars, loss_value
 
 
 class EpochBasedTrainLoop:
@@ -80,6 +149,8 @@ class EpochBasedTrainLoop:
         total_loss = 0.0
         valid_batches = 0
         num_batches = len(self.dataloader)
+        logger_interval, ckpt_iter_interval = _resolve_flush_intervals(runner)
+        scalar_buffer = _DeferredScalarBuffer(max_pending=logger_interval)
 
         runner.optim_wrapper.initialize_count_status(
             runner.model,
@@ -95,11 +166,22 @@ class EpochBasedTrainLoop:
                 batch_idx=batch_idx,
                 data_batch=data_batch)
 
-            log_vars, loss_value = run_train_step(
+            log_vars, _ = run_train_step(
                 runner=runner,
                 data_batch=data_batch,
                 epoch=epoch,
-                global_iter=global_iter)
+                global_iter=global_iter,
+                scalar_buffer=scalar_buffer)
+
+            should_flush = (
+                ((batch_idx + 1) % logger_interval == 0)
+                or (batch_idx + 1 == num_batches)
+                or (ckpt_iter_interval is not None
+                    and (global_iter + 1) % ckpt_iter_interval == 0)
+                or (len(scalar_buffer) >= scalar_buffer.max_pending)
+            )
+            if should_flush:
+                total_loss += scalar_buffer.flush(runner.message_hub)
 
             runner.hook_manager.call(
                 'after_train_iter',
@@ -108,9 +190,10 @@ class EpochBasedTrainLoop:
                 data_batch=data_batch,
                 outputs=log_vars)
 
-            total_loss += loss_value
             valid_batches += 1
             global_iter += 1
+
+        total_loss += scalar_buffer.flush(runner.message_hub)
 
         if valid_batches == 0:
             raise RuntimeError('Training epoch produced zero batches.')
@@ -141,6 +224,8 @@ class IterBasedTrainLoop:
         epoch_loss = 0.0
         epoch_batches = 0
         global_iter = runner.global_iter
+        logger_interval, ckpt_iter_interval = _resolve_flush_intervals(runner)
+        scalar_buffer = _DeferredScalarBuffer(max_pending=logger_interval)
 
         runner.logger.info(
             f'Starting IterBasedTrainLoop: max_iters={runner.max_iters}, '
@@ -149,6 +234,7 @@ class IterBasedTrainLoop:
         while global_iter < runner.max_iters:
             pseudo_epoch = global_iter // iters_per_epoch
             if pseudo_epoch != current_epoch:
+                epoch_loss += scalar_buffer.flush(runner.message_hub)
                 runner.logger.info(
                     f'Pseudo epoch {current_epoch + 1} completed, average loss: '
                     f'{epoch_loss / epoch_batches:.4f}')
@@ -173,11 +259,28 @@ class IterBasedTrainLoop:
                 batch_idx=inner_batch_idx,
                 data_batch=data_batch)
 
-            log_vars, loss_value = run_train_step(
+            log_vars, _ = run_train_step(
                 runner=runner,
                 data_batch=data_batch,
                 epoch=current_epoch,
-                global_iter=global_iter)
+                global_iter=global_iter,
+                scalar_buffer=scalar_buffer)
+
+            next_iter = global_iter + 1
+            will_validate = (
+                (next_iter % runner.val_interval == 0)
+                or (next_iter == runner.max_iters)
+            )
+            should_flush = (
+                ((inner_batch_idx + 1) % logger_interval == 0)
+                or (inner_batch_idx + 1 == iters_per_epoch)
+                or will_validate
+                or (ckpt_iter_interval is not None
+                    and next_iter % ckpt_iter_interval == 0)
+                or (len(scalar_buffer) >= scalar_buffer.max_pending)
+            )
+            if should_flush:
+                epoch_loss += scalar_buffer.flush(runner.message_hub)
 
             runner.hook_manager.call(
                 'after_train_iter',
@@ -186,13 +289,11 @@ class IterBasedTrainLoop:
                 data_batch=data_batch,
                 outputs=log_vars)
 
-            global_iter += 1
+            global_iter = next_iter
             runner.global_iter = global_iter
-            epoch_loss += loss_value
             epoch_batches += 1
 
-            if ((global_iter % runner.val_interval == 0) or
-                    (global_iter == runner.max_iters)):
+            if will_validate:
                 runner.logger.info(f'Start validation at iter {global_iter}...')
                 runner.iter = global_iter
                 runner.epoch = current_epoch
@@ -204,6 +305,8 @@ class IterBasedTrainLoop:
                         f'Validation {runner.val_metric_key}: '
                         f'{metric_value:.6f}')
                 runner.logger.info('-' * 60)
+
+        epoch_loss += scalar_buffer.flush(runner.message_hub)
 
         if epoch_batches == 0:
             raise RuntimeError(
@@ -245,7 +348,7 @@ class ValLoop:
             runner.hook_manager.call('before_val', runner)
             runner.hook_manager.call('before_val_epoch', runner)
 
-            with backends.no_grad():
+            with backends.inference_mode():
                 for batch_idx, data_batch in enumerate(self.dataloader):
                     runner.hook_manager.call(
                         'before_val_iter',

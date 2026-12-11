@@ -4,6 +4,9 @@ Thin pass-through to existing PyTorch / MMEngine / MMCV facilities so the
 PyTorch execution path retains 100% behavioral compatibility.
 """
 
+from collections import Counter
+from contextlib import nullcontext
+import copy
 import os
 import random
 from typing import Any, Dict, List, Optional, Sequence, Type
@@ -92,6 +95,39 @@ def tensor_to_float(value: Any) -> float:
     return float(value)
 
 
+def detach_scalar(value: Any) -> Any:
+    if isinstance(value, torch.Tensor):
+        return value.detach()
+    return float(value)
+
+
+def batch_tensors_to_floats(values: Sequence[Any]) -> List[float]:
+    """Convert a sequence of scalar tensors/numbers to floats with minimal syncs."""
+    if not values:
+        return []
+    results: List[Optional[float]] = [None] * len(values)
+    cuda_indices: List[int] = []
+    cuda_tensors: List[torch.Tensor] = []
+
+    for idx, val in enumerate(values):
+        if isinstance(val, torch.Tensor):
+            t = val.detach()
+            if t.numel() == 1 and t.is_cuda:
+                cuda_indices.append(idx)
+                cuda_tensors.append(t.reshape(()).float())
+            else:
+                results[idx] = float(t.cpu())
+        else:
+            results[idx] = float(val)
+
+    if cuda_tensors:
+        host_vals = torch.stack(cuda_tensors).cpu().tolist()
+        for idx, fval in zip(cuda_indices, host_vals):
+            results[idx] = float(fval)
+
+    return results  # type: ignore[return-value]
+
+
 def make_sampler_generator(seed: int) -> torch.Generator:
     return torch.Generator().manual_seed(int(seed))
 
@@ -168,6 +204,109 @@ def setup_runtime_environment(env_cfg: Dict[str, Any], distributed: bool) -> Non
     torch.backends.cudnn.benchmark = bool(env_cfg.get('cudnn_benchmark', False))
 
 
+def set_cudnn_benchmark(enabled: bool) -> None:
+    torch.backends.cudnn.benchmark = bool(enabled)
+
+
+def default_pin_memory(device: Optional[str]) -> bool:
+    return bool(device and str(device).startswith('cuda') and torch.cuda.is_available())
+
+
+def configure_data_preprocessor(model: Any,
+                                non_blocking: Optional[bool] = None) -> None:
+    if non_blocking is None:
+        return
+    from mmengine.model.base_model.data_preprocessor import BaseDataPreprocessor
+
+    for module in model.modules():
+        if isinstance(module, BaseDataPreprocessor):
+            module._non_blocking = bool(non_blocking)
+
+
+def autocast_context(precision: str, device: str):
+    precision = str(precision or 'fp32').lower()
+    if precision == 'fp32':
+        return nullcontext()
+    if precision not in ('fp16', 'bf16'):
+        raise ValueError(
+            f'Unsupported precision "{precision}". Expected "fp32", "fp16", or "bf16".')
+    if not str(device).startswith('cuda'):
+        raise ValueError(
+            f'Mixed precision "{precision}" inference requires a CUDA device, '
+            f'but got device="{device}".')
+    dtype = torch.float16 if precision == 'fp16' else torch.bfloat16
+    return torch.amp.autocast(device_type='cuda', dtype=dtype)
+
+
+def _fuse_conv_bn_safe(model: nn.Module) -> nn.Module:
+    """Fuse Conv2d+BatchNorm layers safely, cloning shared Conv2d modules first."""
+    from mmcv.cnn.utils.fuse_conv_bn import _fuse_conv_bn
+
+    conv_ref_counts: Counter = Counter()
+    for module in model.modules():
+        for child in module.children():
+            if isinstance(child, nn.Conv2d):
+                conv_ref_counts[id(child)] += 1
+
+    def _recurse(module: nn.Module) -> None:
+        last_conv = None
+        last_conv_name = None
+        for name, child in module.named_children():
+            if isinstance(child, (nn.modules.batchnorm._BatchNorm, nn.SyncBatchNorm)):
+                if last_conv is None:
+                    continue
+                target_conv = (
+                    copy.deepcopy(last_conv)
+                    if conv_ref_counts[id(last_conv)] > 1 else last_conv
+                )
+                fused_conv = _fuse_conv_bn(target_conv, child)
+                module._modules[last_conv_name] = fused_conv
+                module._modules[name] = nn.Identity()
+                last_conv = None
+            elif isinstance(child, nn.Conv2d):
+                last_conv = child
+                last_conv_name = name
+            else:
+                _recurse(child)
+
+    _recurse(model)
+    return model
+
+
+def optimize_model_for_inference(model: Any,
+                                 *,
+                                 fuse_conv_bn: bool = False,
+                                 channels_last: bool = False,
+                                 compile_model: bool = False,
+                                 logger=None):
+    if fuse_conv_bn:
+        model = _fuse_conv_bn_safe(model)
+        if logger is not None:
+            logger.info('Fused Conv2d and BatchNorm layers for inference.')
+
+    if channels_last:
+        model = model.to(memory_format=torch.channels_last)
+        if logger is not None:
+            logger.info('Converted inference model to channels_last memory format.')
+
+    if compile_model:
+        compiled_parts = []
+        if hasattr(model, 'backbone') and isinstance(model.backbone, nn.Module):
+            model.backbone = torch.compile(model.backbone, dynamic=True)
+            compiled_parts.append('backbone')
+            if hasattr(model, 'neck') and isinstance(model.neck, nn.Module):
+                model.neck = torch.compile(model.neck, dynamic=True)
+                compiled_parts.append('neck')
+        else:
+            model = torch.compile(model, dynamic=True)
+            compiled_parts.append('model')
+        if logger is not None:
+            logger.info(
+                f'Enabled torch.compile(dynamic=True) on: {", ".join(compiled_parts)}')
+
+    return model
+
+
 def default_collate(batch: List[Dict]) -> Dict:
     from mmengine.structures import BaseDataElement
 
@@ -181,13 +320,10 @@ def default_collate(batch: List[Dict]) -> Dict:
             elif values[0].dim() == 3:
                 channels = values[0].shape[0]
                 if all(v.dim() == 3 and v.shape[0] == channels for v in values):
-                    max_h = max(v.shape[1] for v in values)
-                    max_w = max(v.shape[2] for v in values)
-                    padded = [
-                        F.pad(v, (0, max_w - v.shape[2], 0, max_h - v.shape[1]))
-                        for v in values
-                    ]
-                    collated_batch[key] = torch.stack(padded, 0)
+                    # Keep variable-size 3D image tensors as a list (pseudo_collate
+                    # semantics) so ImgDataPreprocessor / DetDataPreprocessor can
+                    # normalize first and pad once on GPU with the exact pad_value.
+                    collated_batch[key] = values
                 else:
                     shapes = [tuple(v.shape) for v in values]
                     raise ValueError(
@@ -268,12 +404,22 @@ def save_checkpoint(model,
     from mmengine.runner.checkpoint import (
         get_state_dict, save_checkpoint as save_mmengine_checkpoint)
 
+    opt_wrapper_state = (
+        optim_wrapper.state_dict()
+        if save_optimizer and optim_wrapper is not None else None
+    )
+    opt_state = (
+        {
+            k: v
+            for k, v in opt_wrapper_state.items()
+            if k in ('state', 'param_groups')
+        }
+        if isinstance(opt_wrapper_state, dict) else None
+    )
     checkpoint = {
         'state_dict': get_state_dict(model),
-        'optim_wrapper':
-        optim_wrapper.state_dict() if save_optimizer and optim_wrapper is not None else None,
-        'optimizer':
-        optim_wrapper.optimizer.state_dict() if save_optimizer and optim_wrapper is not None else None,
+        'optim_wrapper': opt_wrapper_state,
+        'optimizer': opt_state,
         'epoch': epoch,
         'iter': iter_num,
         'scheduler':
@@ -401,7 +547,7 @@ def register_hook_helpers() -> None:
     from mmengine.model import (ExponentialMovingAverage, MomentumAnnealingEMA,
                                 StochasticWeightAverage)
     from mmengine.registry import MODELS
-    from models.layers import ExpMomentumEMA
+    from models.layers.ema import ExpMomentumEMA
 
     for cls in (StochasticWeightAverage, ExponentialMovingAverage,
                 MomentumAnnealingEMA, ExpMomentumEMA):

@@ -162,7 +162,8 @@ def build_dataloader_from_cfg(loader_cfg: Dict[str, Any],
                               dataset,
                               default_shuffle: bool = False,
                               *,
-                              finite_sampler_required_by: Optional[str] = None):
+                              finite_sampler_required_by: Optional[str] = None,
+                              device: Optional[str] = None):
     loader_cfg = to_plain_dict(loader_cfg)
     if not isinstance(loader_cfg, dict):
         raise TypeError(f'dataloader cfg must be a dict, but got {type(loader_cfg)}')
@@ -208,6 +209,9 @@ def build_dataloader_from_cfg(loader_cfg: Dict[str, Any],
             if key in ('persistent_workers', 'prefetch_factor') and num_workers <= 0:
                 continue
             loader_kwargs[key] = loader_cfg[key]
+
+    if 'pin_memory' not in loader_kwargs and backends.default_pin_memory(device):
+        loader_kwargs['pin_memory'] = True
 
     if batch_sampler is None:
         loader_kwargs['drop_last'] = drop_last

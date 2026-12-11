@@ -39,6 +39,18 @@ def tensor_to_float(value: Any) -> float:
     return backends.tensor_to_float(value)
 
 
+def configure_default_non_blocking(model, cfg) -> None:
+    """Enable async host-to-device transfer on CUDA unless explicitly disabled."""
+    device = str(cfg.get('device', ''))
+    if not device.startswith('cuda'):
+        return
+    model_cfg = cfg.get('model', None)
+    dp_cfg = model_cfg.get('data_preprocessor', None) if isinstance(model_cfg, dict) else None
+    if isinstance(dp_cfg, dict) and 'non_blocking' in dp_cfg:
+        return
+    backends.configure_data_preprocessor(model, non_blocking=True)
+
+
 def resolve_dataset_meta(dataset, dataloader) -> Any:
     """Resolve dataset metainfo only from the explicit dataset object."""
     for ds in (dataset, getattr(dataloader, 'dataset', None)):

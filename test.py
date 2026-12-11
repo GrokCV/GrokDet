@@ -14,6 +14,7 @@ import argparse
 import logging
 import os
 import os.path as osp
+import time
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -27,7 +28,8 @@ from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               process_eval_batch, reset_evaluator_results,
                               resolve_evaluation_size,
                               set_evaluator_dataset_meta, validate_metric_cfg)
-from runtime.common import (init_runtime_environment, require_dataset_meta,
+from runtime.common import (configure_default_non_blocking,
+                            init_runtime_environment, require_dataset_meta,
                             setup_randomness, to_plain_dict)
 from runtime.context import RuntimeContext
 from runtime.hooks import build_runtime_hooks
@@ -66,6 +68,30 @@ def parse_args():
         '--tta', action='store_true',
         help='request test-time augmentation (not supported yet)')
     parser.add_argument(
+        '--fp16',
+        action='store_true',
+        help='enable FP16 autocast inference on CUDA')
+    parser.add_argument(
+        '--bf16',
+        action='store_true',
+        help='enable BF16 autocast inference on CUDA')
+    parser.add_argument(
+        '--fuse-conv-bn',
+        action='store_true',
+        help='fuse Conv2d and BatchNorm layers for faster inference')
+    parser.add_argument(
+        '--channels-last',
+        action='store_true',
+        help='convert model to channels_last (NHWC) memory format')
+    parser.add_argument(
+        '--cudnn-benchmark',
+        action='store_true',
+        help='enable cuDNN benchmark autotuner (recommended for fixed input sizes)')
+    parser.add_argument(
+        '--compile',
+        action='store_true',
+        help='enable torch.compile(dynamic=True) on backbone and neck')
+    parser.add_argument(
         '--local-rank', '--local_rank', dest='local_rank', type=int,
         default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -75,6 +101,8 @@ def parse_args():
     if args.tta:
         parser.error(
             '--tta is not supported by the GrokDet explicit runtime yet')
+    if args.fp16 and args.bf16:
+        parser.error('--fp16 and --bf16 are mutually exclusive.')
     return args
 
 
@@ -124,7 +152,10 @@ def build_test_data(cfg, logger):
     logger.info('Building test dataset and dataloader...')
     dataset = build_dataset(dataset_cfg)
     dataloader = build_dataloader_from_cfg(
-        loader_cfg, dataset, finite_sampler_required_by='test_dataloader')
+        loader_cfg,
+        dataset,
+        finite_sampler_required_by='test_dataloader',
+        device=cfg.device)
     ensure_non_empty_dataloader(dataloader, 'test_dataloader')
     return dataset, dataloader
 
@@ -169,9 +200,17 @@ def build_test_evaluator(cfg, out_file):
     return append_dump_metric(evaluator, out_file)
 
 
-def build_test_model(cfg, checkpoint, strict, logger, distributed):
+def build_test_model(cfg,
+                     checkpoint,
+                     strict,
+                     logger,
+                     *,
+                     fuse_conv_bn: bool = False,
+                     channels_last: bool = False,
+                     compile_model: bool = False):
     logger.info('Building model...')
     model = backends.to_device(build_model(cfg.model), cfg.device)
+    configure_default_non_blocking(model, cfg)
     if checkpoint is None:
         logger.info(
             'No top-level checkpoint supplied; using model init_cfg.')
@@ -185,8 +224,13 @@ def build_test_model(cfg, checkpoint, strict, logger, distributed):
         loaded_checkpoint = backends.load_checkpoint(
             model, checkpoint, map_location='cpu', strict=strict,
             logger=logger)
-    if distributed:
-        model = backends.wrap_model_for_distributed_training(model, cfg)
+    model.eval()
+    model = backends.optimize_model_for_inference(
+        model,
+        fuse_conv_bn=fuse_conv_bn,
+        channels_last=channels_last,
+        compile_model=compile_model,
+        logger=logger)
     return model, loaded_checkpoint
 
 
@@ -214,7 +258,7 @@ def build_test_context(cfg, logger, model, dataset, dataloader, timestamp):
     return context
 
 
-def run_test(runner, evaluator):
+def run_test(runner, evaluator, *, precision: str = 'fp32'):
     dataset_meta = require_dataset_meta(
         runner.test_dataset, runner.test_dataloader,
         'test_dataloader.dataset')
@@ -225,19 +269,30 @@ def run_test(runner, evaluator):
     runner.model.eval()
     runner.hook_manager.call('before_test', runner)
     runner.hook_manager.call('before_test_epoch', runner)
+    num_samples = 0
+    t_start = time.perf_counter()
     try:
-        with backends.inference_mode():
+        with backends.inference_mode(), backends.autocast_context(
+                precision, runner.cfg.device):
             for batch_idx, data_batch in enumerate(runner.test_dataloader):
                 runner.iter = batch_idx
                 runner.hook_manager.call(
                     'before_test_iter', runner, batch_idx=batch_idx,
                     data_batch=data_batch)
                 outputs = runner.model.test_step(data_batch)
+                num_samples += len(outputs) if hasattr(outputs, '__len__') else 1
                 if evaluator is not None:
                     process_eval_batch(evaluator, data_batch, outputs)
                 runner.hook_manager.call(
                     'after_test_iter', runner, batch_idx=batch_idx,
                     data_batch=data_batch, outputs=outputs)
+        elapsed = max(time.perf_counter() - t_start, 1e-6)
+        if num_samples > 0:
+            runner.logger.info(
+                f'Inference throughput (local rank, precision={precision}): '
+                f'{num_samples} samples in {elapsed:.2f}s '
+                f'({num_samples / elapsed:.2f} samples/s, '
+                f'{elapsed * 1000.0 / num_samples:.2f} ms/sample)')
         metrics = {}
         if evaluator is not None:
             evaluation_size = resolve_evaluation_size(
@@ -263,21 +318,37 @@ def main():
         cfg.merge_from_dict(args.cfg_options)
     configure_visualization(cfg, args)
 
+    if args.cudnn_benchmark:
+        env_cfg = cfg.get('env_cfg', None)
+        if not isinstance(env_cfg, dict):
+            cfg.env_cfg = dict(cudnn_benchmark=True)
+        else:
+            env_cfg['cudnn_benchmark'] = True
+
     distributed = init_runtime_environment(cfg, args.launcher)
+    if args.cudnn_benchmark:
+        backends.set_cudnn_benchmark(True)
     timestamp = backends.sync_string_from_rank0(
         datetime.now().strftime('%Y%m%d_%H%M%S'), distributed)
     cfg.device = backends.resolve_device(str(args.device), distributed)
     prepare_test_work_dir(cfg, args.config, args.work_dir)
     backends.barrier(distributed)
 
+    precision = 'fp16' if args.fp16 else ('bf16' if args.bf16 else 'fp32')
     logger = build_test_logger(cfg.work_dir, timestamp)
     logger.info(f'Starting test, config: {args.config}')
-    logger.info(f'Using device: {cfg.device}')
+    logger.info(f'Using device: {cfg.device}, precision: {precision}')
     setup_randomness(cfg, logger)
 
     dataset, dataloader = build_test_data(cfg, logger)
     model, loaded_checkpoint = build_test_model(
-        cfg, args.checkpoint, args.strict, logger, distributed)
+        cfg,
+        args.checkpoint,
+        args.strict,
+        logger,
+        fuse_conv_bn=args.fuse_conv_bn,
+        channels_last=args.channels_last,
+        compile_model=args.compile)
     runner = build_test_context(
         cfg, logger, model, dataset, dataloader, timestamp)
     evaluator = build_test_evaluator(cfg, args.out)
@@ -287,7 +358,7 @@ def main():
         runner.hook_manager.call(
             'after_load_checkpoint', runner, checkpoint=loaded_checkpoint)
     try:
-        return run_test(runner, evaluator)
+        return run_test(runner, evaluator, precision=precision)
     finally:
         runner.hook_manager.call('after_run', runner)
 

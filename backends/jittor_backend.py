@@ -6,6 +6,7 @@ GrokDet's lightweight runtime: BaseModel, multiprocess DataLoader backed by
 AMP), native ``jt.save``/``jt.load`` Checkpoint, and MPI distributed helpers.
 """
 
+from contextlib import nullcontext
 import os
 import pickle
 import random
@@ -159,6 +160,31 @@ def tensor_to_float(value: Any) -> float:
     return float(value)
 
 
+def detach_scalar(value: Any) -> Any:
+    if isinstance(value, jt.Var):
+        return value.detach()
+    return float(value)
+
+
+def batch_tensors_to_floats(values: Sequence[Any]) -> List[float]:
+    if not values:
+        return []
+    results: List[Optional[float]] = [None] * len(values)
+    var_indices: List[int] = []
+    vars_list: List[jt.Var] = []
+    for idx, val in enumerate(values):
+        if isinstance(val, jt.Var):
+            var_indices.append(idx)
+            vars_list.append(val.reshape(1).float32())
+        else:
+            results[idx] = tensor_to_float(val)
+    if vars_list:
+        host_vals = jt.concat(vars_list, dim=0).numpy().reshape(-1)
+        for idx, fval in zip(var_indices, host_vals):
+            results[idx] = float(fval)
+    return results  # type: ignore[return-value]
+
+
 def make_sampler_generator(seed: int) -> np.random.Generator:
     return np.random.default_rng(seed)
 
@@ -233,6 +259,50 @@ def setup_runtime_environment(env_cfg: Dict[str, Any], distributed: bool) -> Non
         cv2.setNumThreads(opencv_num_threads)
     except Exception:
         pass
+
+
+def set_cudnn_benchmark(enabled: bool) -> None:
+    return None
+
+
+def default_pin_memory(device: Optional[str]) -> bool:
+    return False
+
+
+def configure_data_preprocessor(model: Any,
+                                non_blocking: Optional[bool] = None) -> None:
+    return None
+
+
+def autocast_context(precision: str, device: str):
+    precision = str(precision or 'fp32').lower()
+    if precision == 'fp32':
+        return nullcontext()
+    if precision == 'fp16':
+        return jt.flag_scope(amp_level=3)
+    raise ValueError(
+        f'Unsupported Jittor inference precision "{precision}". '
+        'Supported: "fp32", "fp16".')
+
+
+def optimize_model_for_inference(model: Any,
+                                 *,
+                                 fuse_conv_bn: bool = False,
+                                 channels_last: bool = False,
+                                 compile_model: bool = False,
+                                 logger=None):
+    unsupported = []
+    if fuse_conv_bn:
+        unsupported.append('--fuse-conv-bn')
+    if channels_last:
+        unsupported.append('--channels-last')
+    if compile_model:
+        unsupported.append('--compile')
+    if unsupported and logger is not None:
+        logger.warning(
+            f'Ignoring PyTorch-only inference options on Jittor backend: '
+            f'{", ".join(unsupported)}')
+    return model
 
 
 def default_collate(batch: List[Dict]) -> Dict:
@@ -482,7 +552,7 @@ class JtBaseModel(jt.Module):
         raise TypeError(
             f'Output of data_preprocessor must be dict/list/tuple, got {type(data)}')
 
-    def parse_losses(self, losses: Dict[str, Any]) -> Tuple[jt.Var, Dict[str, float]]:
+    def _parse_losses_vars(self, losses: Dict[str, Any]) -> Tuple[jt.Var, Dict[str, jt.Var]]:
         reduced = {}
         for name, value in losses.items():
             if isinstance(value, jt.Var):
@@ -496,15 +566,22 @@ class JtBaseModel(jt.Module):
             raise ValueError('No loss terms found in model loss output.')
         total = sum(terms)
         reduced['loss'] = total
+        return total, reduced
+
+    def parse_losses(self, losses: Dict[str, Any]) -> Tuple[jt.Var, Dict[str, float]]:
+        total, reduced = self._parse_losses_vars(losses)
         values = jt.stack(list(reduced.values())).numpy().reshape(-1)
         return total, dict(zip(reduced, map(float, values)))
 
     def train_step(self, data: Union[dict, tuple, list], optim_wrapper) -> Dict[str, float]:
         data = self.data_preprocessor(data, training=True)
         losses = self._run_forward(data, mode='loss')
-        parsed_losses, log_vars = self.parse_losses(losses)
+        parsed_losses, reduced_vars = self._parse_losses_vars(losses)
+        # Keep loss reduction in the lazy graph until backward + optimizer step
+        # complete, avoiding a premature forward-only sync before backward.
         optim_wrapper.update_params(parsed_losses)
-        return log_vars
+        values = jt.stack(list(reduced_vars.values())).numpy().reshape(-1)
+        return dict(zip(reduced_vars, map(float, values)))
 
     def val_step(self, data: Union[dict, tuple, list]):
         data = self.data_preprocessor(data, training=False)

@@ -297,8 +297,11 @@ class ImgDataPreprocessor(BaseDataPreprocessor):
                 w / self.pad_size_divisor) * self.pad_size_divisor
             pad_h = target_h - h
             pad_w = target_w - w
-            batch_inputs = F.pad(_batch_inputs, (0, pad_w, 0, pad_h),
-                                 'constant', self.pad_value)
+            if pad_h > 0 or pad_w > 0:
+                batch_inputs = F.pad(_batch_inputs, (0, pad_w, 0, pad_h),
+                                     'constant', self.pad_value)
+            else:
+                batch_inputs = _batch_inputs
         else:
             raise TypeError('Output of `cast_data` should be a dict of '
                             'list/tuple with inputs and data_samples, '

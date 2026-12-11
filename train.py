@@ -39,7 +39,8 @@ from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               build_visualizer, ensure_non_empty_dataloader,
                               resolve_train_loop_cfg,
                               validate_scheduler_loop_compatibility)
-from runtime.common import (init_runtime_environment, require_dataset_meta,
+from runtime.common import (configure_default_non_blocking,
+                            init_runtime_environment, require_dataset_meta,
                             setup_randomness, to_plain_dict)
 from runtime.context import RuntimeContext
 from runtime.hooks import (build_runtime_hooks,
@@ -66,13 +67,48 @@ def parse_args():
         default='none',
         help='job launcher for distributed training')
     parser.add_argument(
+        '--amp',
+        action='store_true',
+        help='enable FP16 automatic mixed precision training (AmpOptimWrapper)')
+    parser.add_argument(
+        '--bf16',
+        action='store_true',
+        help='enable BF16 automatic mixed precision training (AmpOptimWrapper)')
+    parser.add_argument(
+        '--cudnn-benchmark',
+        action='store_true',
+        help='enable cuDNN benchmark autotuner (recommended for fixed input sizes)')
+    parser.add_argument(
         '--local-rank',
         '--local_rank',
         dest='local_rank',
         type=int,
         default=0,
         help=argparse.SUPPRESS)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.amp and args.bf16:
+        parser.error('--amp and --bf16 are mutually exclusive.')
+    return args
+
+
+def apply_train_perf_options(cfg, args) -> None:
+    if args.cudnn_benchmark:
+        env_cfg = cfg.get('env_cfg', None)
+        if not isinstance(env_cfg, dict):
+            cfg.env_cfg = dict(cudnn_benchmark=True)
+        else:
+            env_cfg['cudnn_benchmark'] = True
+
+    if args.amp or args.bf16:
+        optim_wrapper = cfg.get('optim_wrapper', None)
+        if not isinstance(optim_wrapper, dict):
+            raise ValueError(
+                'Config must define optim_wrapper dict when using --amp/--bf16.')
+        optim_wrapper['type'] = 'AmpOptimWrapper'
+        if args.bf16:
+            optim_wrapper['dtype'] = 'bfloat16'
+        else:
+            optim_wrapper.setdefault('loss_scale', 'dynamic')
 
 
 def prepare_work_dir(cfg, config_path: str, work_dir, timestamp: str) -> None:
@@ -138,6 +174,7 @@ def build_runtime_model(cfg, logger, distributed: bool, *, skip_init_weights: bo
     logger.info('Building model...')
     model = build_model(cfg.model)
     model = backends.to_device(model, cfg.device)
+    configure_default_non_blocking(model, cfg)
 
     if not skip_init_weights:
         if hasattr(model, 'init_weights'):
@@ -165,9 +202,13 @@ def build_data_loaders(cfg, loop_type: str, logger):
         train_dataset,
         default_shuffle=True,
         finite_sampler_required_by=(
-            loop_type if loop_type == 'EpochBasedTrainLoop' else None))
+            loop_type if loop_type == 'EpochBasedTrainLoop' else None),
+        device=cfg.device)
     val_dataloader = build_dataloader_from_cfg(
-        val_dl_cfg, val_dataset, finite_sampler_required_by='val_dataloader')
+        val_dl_cfg,
+        val_dataset,
+        finite_sampler_required_by='val_dataloader',
+        device=cfg.device)
     ensure_non_empty_dataloader(train_dataloader, 'train_dataloader')
     ensure_non_empty_dataloader(val_dataloader, 'val_dataloader')
 
@@ -336,6 +377,7 @@ def run_training(runner, train_loop, loaded_checkpoint) -> None:
 def main():
     args = parse_args()
     cfg = Config.fromfile(args.config)
+    apply_train_perf_options(cfg, args)
 
     distributed = init_runtime_environment(cfg, args.launcher)
     timestamp = backends.sync_string_from_rank0(

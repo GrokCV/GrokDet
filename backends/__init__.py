@@ -51,6 +51,8 @@ to_pipeline_tensor = backend.to_pipeline_tensor
 to_numpy = backend.to_numpy
 to_cpu = backend.to_cpu
 tensor_to_float = backend.tensor_to_float
+detach_scalar = backend.detach_scalar
+batch_tensors_to_floats = backend.batch_tensors_to_floats
 resolve_basic_layer_class = backend.resolve_basic_layer_class
 make_sampler_generator = backend.make_sampler_generator
 randperm = backend.randperm
@@ -62,6 +64,11 @@ resolve_device = backend.resolve_device
 set_seed = backend.set_seed
 set_worker_seed = backend.set_worker_seed
 setup_runtime_environment = backend.setup_runtime_environment
+set_cudnn_benchmark = backend.set_cudnn_benchmark
+default_pin_memory = backend.default_pin_memory
+configure_data_preprocessor = backend.configure_data_preprocessor
+autocast_context = backend.autocast_context
+optimize_model_for_inference = backend.optimize_model_for_inference
 
 get_catalog_modules = backend.get_catalog_modules
 default_collate = backend.default_collate
@@ -91,9 +98,11 @@ __all__ = [
     'BACKEND', 'NAME', 'backend',
     'DatasetBase', 'SamplerBase', 'BatchSamplerBase', 'Sequential',
     'is_tensor', 'is_module', 'to_tensor', 'to_pipeline_tensor', 'to_numpy', 'to_cpu',
-    'tensor_to_float', 'resolve_basic_layer_class',
+    'tensor_to_float', 'detach_scalar', 'batch_tensors_to_floats', 'resolve_basic_layer_class',
     'make_sampler_generator', 'randperm', 'no_grad', 'inference_mode', 'to_device', 'resolve_device',
-    'set_seed', 'set_worker_seed', 'setup_runtime_environment', 'get_catalog_modules',
+    'set_seed', 'set_worker_seed', 'setup_runtime_environment', 'set_cudnn_benchmark',
+    'default_pin_memory', 'configure_data_preprocessor', 'autocast_context',
+    'optimize_model_for_inference', 'get_catalog_modules',
     'default_collate', 'build_dataloader', 'build_optim_wrapper',
     'save_checkpoint', 'load_checkpoint', 'init_distributed', 'get_dist_info',
     'get_rank', 'get_world_size', 'is_main_process', 'barrier',
