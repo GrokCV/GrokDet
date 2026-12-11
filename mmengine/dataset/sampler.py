@@ -116,6 +116,8 @@ class InfiniteSampler(Sampler):
             Defaults to None.
     """  # noqa: W605
 
+    is_infinite = True
+
     def __init__(self,
                  dataset: Sized,
                  shuffle: bool = True,

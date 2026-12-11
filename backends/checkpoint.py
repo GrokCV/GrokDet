@@ -1,4 +1,4 @@
-"""Checkpoint state helpers for the lightweight runtime."""
+"""Scheduler checkpoint state shared by both backends."""
 
 from typing import List, Optional
 

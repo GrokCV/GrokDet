@@ -94,7 +94,7 @@ torchrun --nproc_per_node=2 test.py <config> <ckpt.pth> --launcher pytorch
 | `default_hooks.logger / param_scheduler / checkpoint ... is required` | 必须配置 `LoggerHook`、`ParamSchedulerHook`、`CheckpointHook`（通常继承 `default_runtime.py` 即可） |
 | `... is unsupported` (`ProfilerHook`、`EarlyStoppingHook`、`PrepareTTAHook`、`RuntimeInfoHook`) | 当前精简 runtime 未接线，删除这些 hook |
 | `dataloader.sampler is required` | 每个 dataloader 必须显式写 `sampler=dict(type='DefaultSampler', shuffle=...)` |
-| `InfiniteSampler ... cannot be used with EpochBasedTrainLoop` | 无限采样器只能配 `IterBasedTrainLoop`，且仅用于训练集 |
+| `... requires a finite sampler` | 无限采样器只能用于按 iter 训练。自定义无限采样器在类上声明 `is_infinite = True`，子类自动继承 |
 | `IterBasedTrainLoop requires CheckpointHook(by_epoch=False)` / `by_epoch=True` scheduler 报错 | 按 iter 训练时设 `CheckpointHook(by_epoch=False)`，scheduler 用 `by_epoch=False` 或 `convert_to_iter_based=True` |
 | `... produced zero batches` | 检查数据路径、标注、`batch_size`、`drop_last`、`filter_cfg` |
 | `Unsupported train loop type` | 只支持 `EpochBasedTrainLoop` / `IterBasedTrainLoop`，未写 `type` 时按是否有 `max_iters` 推断 |
@@ -117,11 +117,11 @@ runtime/
   context.py              # RuntimeContext：传给 hook 的 runner 兼容对象 + save_checkpoint
   hooks.py                # HookManager、hook 构建与必需/禁用 hook 校验
   task_hooks/             # GrokDet 项目 Hook（可视化、YOLOX 模式切换、MeanTeacher 等）
-  dist.py, checkpoint.py, log_processor.py, common.py
+  log_processor.py, common.py
 utils/
   builder.py              # build_from_config 与各领域 build_*（build_model/backbone/neck/head/loss/...）
   explicit_catalogs.py    # 逻辑包名 → 模块，基于 __all__ 的严格符号索引
-backends/                 # 后端抽象（pytorch_backend / jittor_backend）；catalog_tables.py 是 catalog 白名单
+backends/                 # 后端抽象（pytorch_backend / jittor_backend）；catalog_tables.py 是 catalog 白名单，checkpoint.py 处理共享 scheduler 状态
 models/                   # PyTorch 模型：detectors, mot, vis, reid, backbones, necks, dense_heads, roi_heads,
                           #   seg_heads, losses, layers, task_modules, trackers, tracking_heads, language_models, data_preprocessors
 models_jt/                # Jittor 镜像实现（结构与 models/ 对应）

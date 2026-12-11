@@ -1,7 +1,7 @@
 """Runtime component builders and config adapters."""
 
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import backends
 from mmengine.evaluator import BaseMetric, Evaluator
@@ -150,9 +150,19 @@ def set_epoch_for_dataloader(dataloader, epoch: int) -> None:
         inner_sampler.set_epoch(epoch)
 
 
+def ensure_non_empty_dataloader(dataloader, name: str) -> None:
+    num_batches = len(dataloader)
+    if num_batches <= 0:
+        raise ValueError(
+            f'{name} produced zero batches. Check dataset length, batch_size, '
+            'drop_last, sampler, and batch_sampler explicitly.')
+
+
 def build_dataloader_from_cfg(loader_cfg: Dict[str, Any],
                               dataset,
-                              default_shuffle: bool = False):
+                              default_shuffle: bool = False,
+                              *,
+                              finite_sampler_required_by: Optional[str] = None):
     loader_cfg = to_plain_dict(loader_cfg)
     if not isinstance(loader_cfg, dict):
         raise TypeError(f'dataloader cfg must be a dict, but got {type(loader_cfg)}')
@@ -172,6 +182,12 @@ def build_dataloader_from_cfg(loader_cfg: Dict[str, Any],
         shuffle = bool(sampler_cfg.get('shuffle', False))
 
     sampler = build_sampler(sampler_cfg, dataset)
+    if finite_sampler_required_by and getattr(sampler, 'is_infinite', False):
+        raise ValueError(
+            f'{finite_sampler_required_by} requires a finite sampler, but '
+            f'{type(sampler).__name__} yields indefinitely. Use a finite '
+            'sampler or use the infinite sampler for iteration-based training.')
+
     batch_sampler = build_batch_sampler(
         batch_sampler_cfg,
         sampler=sampler,

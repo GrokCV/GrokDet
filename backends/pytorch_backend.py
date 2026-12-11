@@ -18,6 +18,7 @@ from torch.utils.data import (BatchSampler as BatchSamplerBase,
                               Sampler as SamplerBase)
 
 from .catalog_tables import PYTORCH_CATALOG_MODULES
+from .checkpoint import scheduler_state_dict
 
 NAME = 'pytorch'
 Sequential = nn.Sequential
@@ -242,7 +243,6 @@ def save_checkpoint(model,
                     before_save_callback=None) -> None:
     from mmengine.runner.checkpoint import (
         get_state_dict, save_checkpoint as save_mmengine_checkpoint)
-    from runtime.checkpoint import scheduler_state_dict
 
     checkpoint = {
         'state_dict': get_state_dict(model),

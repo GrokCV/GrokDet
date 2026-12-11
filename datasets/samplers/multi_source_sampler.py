@@ -66,6 +66,8 @@ class MultiSourceSampler(Sampler):
         >>>         dataset=dataset)
     """
 
+    is_infinite = True
+
     def __init__(self,
                  dataset: Sized,
                  batch_size: int,

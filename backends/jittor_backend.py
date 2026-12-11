@@ -19,6 +19,7 @@ from jittor.dataset import Dataset as JtDataset
 import numpy as np
 
 from .catalog_tables import JITTOR_CATALOG_MODULES
+from .checkpoint import scheduler_state_dict
 
 NAME = 'jittor'
 Sequential = jnn.Sequential
@@ -294,7 +295,7 @@ class JtDataLoader:
 
     def _is_infinite(self) -> bool:
         sampler = self.batch_sampler.sampler if self.batch_sampler is not None else self.sampler
-        return sampler is not None and type(sampler).__name__ == 'InfiniteSampler'
+        return getattr(sampler, 'is_infinite', False)
 
     def __iter__(self):
         if self.num_workers <= 0:
@@ -313,7 +314,7 @@ class JtDataLoader:
             yield from loader
             return
 
-        # For InfiniteSampler, prefetch bounded windows in native Jittor workers.
+        # For infinite samplers, prefetch bounded windows in native Jittor workers.
         chunk_size = max(32, self.num_workers * 16)
         batch_iter = self._iter_batches()
         while True:
@@ -734,8 +735,6 @@ def save_checkpoint(model: jt.Module,
                     file_client_args=None,
                     backend_args=None,
                     before_save_callback=None) -> None:
-    from runtime.checkpoint import scheduler_state_dict
-
     optimizer_state = (
         optim_wrapper.state_dict()
         if save_optimizer and optim_wrapper is not None else None

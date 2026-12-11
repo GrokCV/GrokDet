@@ -516,7 +516,7 @@ Checkpoint 保存由 `RuntimeContext.save_checkpoint()` 实现，包含模型、
 - Optimizer/optim wrapper 通过 vendored `build_optim_wrapper()` 构建；
 - Param scheduler 类从 `mmengine.optim` explicit catalog 解析；
 - Det/Track Visualizer 从项目 `visualization` explicit catalog 解析，通用 `Visualizer` 基类与 vis backends 继续复用 MMEngine；
-- 分布式由 `runtime/dist.py` 初始化，并使用 `MMDistributedDataParallel` 包装模型；
+- 入口通过 `runtime.common.init_runtime_environment` 初始化活动后端的分布式环境；PyTorch 后端使用 `MMDistributedDataParallel` 包装模型；
 - 具体 CUDA device 在分布式模式下由 `LOCAL_RANK` 决定。
 
 因此 runtime 是“显式编排”：项目 Hook 和任务 Visualizer 已显式化，但没有重新实现 PyTorch 分布式、MMEngine optimizer、通用 Hook 基类或可视化 backend。

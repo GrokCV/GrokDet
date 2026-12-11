@@ -25,16 +25,13 @@ from mmengine.evaluator import BaseMetric, Evaluator
 from mmengine.logging import MMLogger, MessageHub
 
 from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
-                              build_visualizer, process_eval_batch,
-                              reset_evaluator_results, validate_metric_cfg)
-from runtime.common import require_dataset_meta, to_plain_dict
+                              build_visualizer, ensure_non_empty_dataloader,
+                              process_eval_batch, reset_evaluator_results,
+                              validate_metric_cfg)
+from runtime.common import (init_runtime_environment, require_dataset_meta,
+                            setup_randomness, to_plain_dict)
 from runtime.context import RuntimeContext
-from runtime.dist import (barrier, init_distributed_runtime, resolve_device,
-                          sync_string_from_rank0,
-                          wrap_model_for_distributed_training)
 from runtime.hooks import build_runtime_hooks
-from train import (ensure_non_empty_dataloader, setup_randomness,
-                   setup_runtime_environment, validate_dataloader_cfg)
 from utils.builder import build_dataset, build_evaluator, build_model
 
 
@@ -122,14 +119,13 @@ def build_test_data(cfg, logger):
     loader_cfg = to_plain_dict(cfg.get('test_dataloader', None))
     if loader_cfg is None:
         raise KeyError('Config must define test_dataloader.')
-    validate_dataloader_cfg(loader_cfg, 'TestLoop', 'test_dataloader')
     dataset_cfg = loader_cfg.get('dataset', None)
     if not isinstance(dataset_cfg, dict):
         raise KeyError('test_dataloader.dataset must be a config dict.')
     logger.info('Building test dataset and dataloader...')
     dataset = build_dataset(dataset_cfg)
     dataloader = build_dataloader_from_cfg(
-        loader_cfg, dataset, default_shuffle=False)
+        loader_cfg, dataset, finite_sampler_required_by='test_dataloader')
     ensure_non_empty_dataloader(dataloader, 'test_dataloader')
     return dataset, dataloader
 
@@ -191,7 +187,7 @@ def build_test_model(cfg, checkpoint, strict, logger, distributed):
             model, checkpoint, map_location='cpu', strict=strict,
             logger=logger)
     if distributed:
-        model = wrap_model_for_distributed_training(model, cfg)
+        model = backends.wrap_model_for_distributed_training(model, cfg)
     return model, loaded_checkpoint
 
 
@@ -270,14 +266,12 @@ def main():
         cfg.merge_from_dict(args.cfg_options)
     configure_visualization(cfg, args)
 
-    requested_distributed = args.launcher != 'none'
-    setup_runtime_environment(cfg, requested_distributed)
-    distributed = init_distributed_runtime(cfg, args.launcher)
-    timestamp = sync_string_from_rank0(
+    distributed = init_runtime_environment(cfg, args.launcher)
+    timestamp = backends.sync_string_from_rank0(
         datetime.now().strftime('%Y%m%d_%H%M%S'), distributed)
-    cfg.device = resolve_device(str(args.device), distributed)
+    cfg.device = backends.resolve_device(str(args.device), distributed)
     prepare_test_work_dir(cfg, args.config, args.work_dir)
-    barrier(distributed)
+    backends.barrier(distributed)
 
     logger = build_test_logger(cfg.work_dir, timestamp)
     logger.info(f'Starting test, config: {args.config}')

@@ -30,29 +30,22 @@ import numpy as np
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import backends
+from backends.checkpoint import load_scheduler_state_dict
 from mmengine.config import Config
 from mmengine.logging import MMLogger, MessageHub
 
 from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               build_optimizer_and_wrapper, build_scheduler,
-                              build_visualizer, resolve_train_loop_cfg,
+                              build_visualizer, ensure_non_empty_dataloader,
+                              resolve_train_loop_cfg,
                               validate_scheduler_loop_compatibility)
-from runtime.checkpoint import load_scheduler_state_dict
-from runtime.common import require_dataset_meta, to_plain_dict
+from runtime.common import (init_runtime_environment, require_dataset_meta,
+                            setup_randomness, to_plain_dict)
 from runtime.context import RuntimeContext
-from runtime.dist import (barrier, init_distributed_runtime, resolve_device,
-                          sync_string_from_rank0,
-                          wrap_model_for_distributed_training)
 from runtime.hooks import (build_runtime_hooks,
                            validate_runtime_hook_requirements)
 from runtime.loops import EpochBasedTrainLoop, IterBasedTrainLoop, ValLoop
 from utils.builder import build_dataset, build_model
-
-INFINITE_TRAIN_SAMPLERS = {
-    'InfiniteSampler',
-    'MultiSourceSampler',
-    'GroupMultiSourceSampler',
-}
 
 
 def parse_args():
@@ -107,24 +100,6 @@ def build_logger(work_dir):
         distributed=False)
 
 
-def setup_runtime_environment(cfg, distributed: bool) -> None:
-    env_cfg = to_plain_dict(cfg.get('env_cfg', {}))
-    if not isinstance(env_cfg, dict):
-        raise TypeError(f'env_cfg must be a dict, but got {type(env_cfg)}')
-    backends.setup_runtime_environment(env_cfg, distributed)
-
-
-def setup_randomness(cfg, logger) -> None:
-    randomness = to_plain_dict(cfg.get('randomness', {}))
-    if not isinstance(randomness, dict):
-        raise TypeError(
-            f'randomness must be a dict, but got {type(randomness)}')
-
-    seed = randomness.get('seed', None)
-    deterministic = bool(randomness.get('deterministic', False))
-    backends.set_seed(seed, deterministic, logger=logger)
-
-
 def log_runtime_start(logger, config_path: str, cfg, distributed: bool) -> None:
     logger.info(f'Starting training, config: {config_path}')
     logger.info(f'Backend: {backends.NAME}, device: {cfg.device}')
@@ -170,41 +145,9 @@ def build_runtime_model(cfg, logger, resume_from, distributed: bool, *, full_wei
             model.init_weights()
 
     if distributed:
-        model = wrap_model_for_distributed_training(model, cfg)
+        model = backends.wrap_model_for_distributed_training(model, cfg)
 
     return model
-
-
-def _sampler_type(loader_cfg) -> str:
-    sampler_cfg = loader_cfg.get('sampler', None)
-    if not isinstance(sampler_cfg, dict):
-        raise KeyError(
-            'dataloader.sampler must be an explicit dict with a type field.')
-    sampler_type = sampler_cfg.get('type', None)
-    if sampler_type is None:
-        raise KeyError('dataloader.sampler.type is required.')
-    return str(sampler_type).split('.')[-1]
-
-
-def validate_dataloader_cfg(loader_cfg, loop_type: str, name: str) -> None:
-    sampler_type = _sampler_type(loader_cfg)
-    if name == 'train_dataloader' and loop_type == 'EpochBasedTrainLoop':
-        if sampler_type in INFINITE_TRAIN_SAMPLERS:
-            raise ValueError(
-                f'{sampler_type} is an iteration-based sampler and cannot be '
-                'used with EpochBasedTrainLoop. Use IterBasedTrainLoop or set '
-                'an explicit finite sampler such as DefaultSampler.')
-    if name != 'train_dataloader' and sampler_type in INFINITE_TRAIN_SAMPLERS:
-        raise ValueError(
-            f'{name} must not use iteration-based sampler {sampler_type}.')
-
-
-def ensure_non_empty_dataloader(dataloader, name: str) -> None:
-    num_batches = len(dataloader)
-    if num_batches <= 0:
-        raise ValueError(
-            f'{name} produced zero batches. Check dataset length, batch_size, '
-            'drop_last, sampler, and batch_sampler explicitly.')
 
 
 def build_data_loaders(cfg, loop_type: str, logger):
@@ -213,8 +156,6 @@ def build_data_loaders(cfg, loop_type: str, logger):
     val_dl_cfg = to_plain_dict(cfg.get('val_dataloader', None))
     if train_dl_cfg is None or val_dl_cfg is None:
         raise KeyError('Config must define train_dataloader and val_dataloader.')
-    validate_dataloader_cfg(train_dl_cfg, loop_type, 'train_dataloader')
-    validate_dataloader_cfg(val_dl_cfg, loop_type, 'val_dataloader')
 
     train_dataset = build_dataset(train_dl_cfg['dataset'])
     val_dataset = build_dataset(val_dl_cfg['dataset'])
@@ -222,9 +163,11 @@ def build_data_loaders(cfg, loop_type: str, logger):
     train_dataloader = build_dataloader_from_cfg(
         train_dl_cfg,
         train_dataset,
-        default_shuffle=True)
+        default_shuffle=True,
+        finite_sampler_required_by=(
+            loop_type if loop_type == 'EpochBasedTrainLoop' else None))
     val_dataloader = build_dataloader_from_cfg(
-        val_dl_cfg, val_dataset, default_shuffle=False)
+        val_dl_cfg, val_dataset, finite_sampler_required_by='val_dataloader')
     ensure_non_empty_dataloader(train_dataloader, 'train_dataloader')
     ensure_non_empty_dataloader(val_dataloader, 'val_dataloader')
 
@@ -394,14 +337,12 @@ def main():
     args = parse_args()
     cfg = Config.fromfile(args.config)
 
-    requested_distributed = args.launcher != 'none'
-    setup_runtime_environment(cfg, requested_distributed)
-    distributed = init_distributed_runtime(cfg, args.launcher)
-    timestamp = sync_string_from_rank0(
+    distributed = init_runtime_environment(cfg, args.launcher)
+    timestamp = backends.sync_string_from_rank0(
         datetime.now().strftime('%Y%m%d_%H%M%S'), distributed)
-    cfg.device = resolve_device(str(args.device), distributed)
+    cfg.device = backends.resolve_device(str(args.device), distributed)
     prepare_work_dir(cfg, args.config, args.work_dir, timestamp)
-    barrier(distributed)
+    backends.barrier(distributed)
 
     logger = build_logger(cfg.work_dir)
     log_runtime_start(logger, args.config, cfg, distributed)

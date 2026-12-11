@@ -16,6 +16,25 @@ def to_plain_dict(obj: Any) -> Any:
     return obj
 
 
+def init_runtime_environment(cfg, launcher: str) -> bool:
+    env_cfg = to_plain_dict(cfg.get('env_cfg', {}))
+    if not isinstance(env_cfg, dict):
+        raise TypeError(f'env_cfg must be a dict, but got {type(env_cfg)}')
+    backends.setup_runtime_environment(env_cfg, launcher != 'none')
+    return backends.init_distributed(env_cfg, launcher)
+
+
+def setup_randomness(cfg, logger) -> None:
+    randomness = to_plain_dict(cfg.get('randomness', {}))
+    if not isinstance(randomness, dict):
+        raise TypeError(
+            f'randomness must be a dict, but got {type(randomness)}')
+
+    seed = randomness.get('seed', None)
+    deterministic = bool(randomness.get('deterministic', False))
+    backends.set_seed(seed, deterministic, logger=logger)
+
+
 def tensor_to_float(value: Any) -> float:
     return backends.tensor_to_float(value)
 
