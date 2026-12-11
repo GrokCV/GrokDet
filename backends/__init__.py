@@ -49,7 +49,9 @@ is_module = backend.is_module
 to_tensor = backend.to_tensor
 to_pipeline_tensor = backend.to_pipeline_tensor
 to_numpy = backend.to_numpy
+to_cpu = backend.to_cpu
 tensor_to_float = backend.tensor_to_float
+resolve_basic_layer_class = backend.resolve_basic_layer_class
 make_sampler_generator = backend.make_sampler_generator
 randperm = backend.randperm
 
@@ -81,12 +83,15 @@ collect_results = backend.collect_results
 wrap_model_for_distributed_training = backend.wrap_model_for_distributed_training
 destroy_process_group = backend.destroy_process_group
 
+should_skip_init_weights = backend.should_skip_init_weights
+resume_train_iterator = backend.resume_train_iterator
 register_hook_helpers = backend.register_hook_helpers
 
 __all__ = [
     'BACKEND', 'NAME', 'backend',
     'DatasetBase', 'SamplerBase', 'BatchSamplerBase', 'Sequential',
-    'is_tensor', 'is_module', 'to_tensor', 'to_pipeline_tensor', 'to_numpy', 'tensor_to_float',
+    'is_tensor', 'is_module', 'to_tensor', 'to_pipeline_tensor', 'to_numpy', 'to_cpu',
+    'tensor_to_float', 'resolve_basic_layer_class',
     'make_sampler_generator', 'randperm', 'no_grad', 'inference_mode', 'to_device', 'resolve_device',
     'set_seed', 'set_worker_seed', 'setup_runtime_environment', 'get_catalog_modules',
     'default_collate', 'build_dataloader', 'build_optim_wrapper',
@@ -94,5 +99,5 @@ __all__ = [
     'get_rank', 'get_world_size', 'is_main_process', 'barrier',
     'sync_string_from_rank0', 'broadcast_object_list', 'collect_results',
     'wrap_model_for_distributed_training', 'destroy_process_group',
-    'register_hook_helpers',
+    'should_skip_init_weights', 'resume_train_iterator', 'register_hook_helpers',
 ]

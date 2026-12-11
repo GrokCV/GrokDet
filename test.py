@@ -15,8 +15,6 @@ import logging
 import os
 import os.path as osp
 from datetime import datetime
-
-from datasets.samplers import TrackImgSampler
 from types import SimpleNamespace
 
 import backends
@@ -27,7 +25,8 @@ from mmengine.logging import MMLogger, MessageHub
 from runtime.builders import (build_dataloader_from_cfg, build_log_processor,
                               build_visualizer, ensure_non_empty_dataloader,
                               process_eval_batch, reset_evaluator_results,
-                              validate_metric_cfg)
+                              resolve_evaluation_size,
+                              set_evaluator_dataset_meta, validate_metric_cfg)
 from runtime.common import (init_runtime_environment, require_dataset_meta,
                             setup_randomness, to_plain_dict)
 from runtime.context import RuntimeContext
@@ -219,8 +218,8 @@ def run_test(runner, evaluator):
     dataset_meta = require_dataset_meta(
         runner.test_dataset, runner.test_dataloader,
         'test_dataloader.dataset')
-    if evaluator is not None and hasattr(evaluator, 'dataset_meta'):
-        evaluator.dataset_meta = dataset_meta
+    if evaluator is not None:
+        set_evaluator_dataset_meta(evaluator, dataset_meta)
         reset_evaluator_results(evaluator)
 
     runner.model.eval()
@@ -241,10 +240,8 @@ def run_test(runner, evaluator):
                     data_batch=data_batch, outputs=outputs)
         metrics = {}
         if evaluator is not None:
-            if isinstance(runner.test_dataloader.sampler, TrackImgSampler):
-                evaluation_size = runner.test_dataset.num_all_imgs
-            else:
-                evaluation_size = len(runner.test_dataset)
+            evaluation_size = resolve_evaluation_size(
+                runner.test_dataloader, runner.test_dataset)
             metrics = evaluator.evaluate(size=evaluation_size)
         for name, value in metrics.items():
             if isinstance(value, (int, float)):

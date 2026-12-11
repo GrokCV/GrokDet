@@ -31,39 +31,7 @@ def get_module_class(module_path: str, class_name: str) -> Type:
 
 def _resolve_basic_layer_class(layer_type: str) -> Optional[Type]:
     """Resolve basic nn / ConvModule / Scale layer class by type name."""
-    if not isinstance(layer_type, str) or not layer_type:
-        return None
-
-    if backends.NAME == 'jittor':
-        import jittor.nn as jnn
-        import models_jt.layers as jt_layers
-
-        if hasattr(jt_layers, layer_type):
-            layer_cls = getattr(jt_layers, layer_type)
-            if isinstance(layer_cls, type) and issubclass(layer_cls, jnn.Module):
-                return layer_cls
-
-        if hasattr(jnn, layer_type):
-            layer_cls = getattr(jnn, layer_type)
-            if isinstance(layer_cls, type) and issubclass(layer_cls, jnn.Module):
-                return layer_cls
-
-        return None
-
-    import torch.nn as nn
-    from mmcv.cnn import bricks as mmcv_bricks
-
-    if hasattr(mmcv_bricks, layer_type):
-        layer_cls = getattr(mmcv_bricks, layer_type)
-        if isinstance(layer_cls, type) and issubclass(layer_cls, nn.Module):
-            return layer_cls
-
-    if hasattr(nn, layer_type):
-        layer_cls = getattr(nn, layer_type)
-        if isinstance(layer_cls, type) and issubclass(layer_cls, nn.Module):
-            return layer_cls
-
-    return None
+    return backends.resolve_basic_layer_class(layer_type)
 
 
 def build_basic_layer(cfg: Any):

@@ -93,8 +93,8 @@ def prepare_work_dir(cfg, config_path: str, work_dir, timestamp: str) -> None:
 def build_logger(work_dir):
     log_file = os.path.join(work_dir, 'train.log')
     return MMLogger.get_instance(
-        name='Detector',
-        logger_name='Detector',
+        name='GrokDet',
+        logger_name='GrokDet',
         log_file=log_file,
         log_level=logging.INFO,
         distributed=False)
@@ -134,12 +134,12 @@ def resolve_checkpoint_options(args, cfg):
     return resume_from, load_from, resume_strict, load_strict
 
 
-def build_runtime_model(cfg, logger, resume_from, distributed: bool, *, full_weight_load=False):
+def build_runtime_model(cfg, logger, distributed: bool, *, skip_init_weights: bool = False):
     logger.info('Building model...')
     model = build_model(cfg.model)
     model = backends.to_device(model, cfg.device)
 
-    if resume_from is None and not full_weight_load:
+    if not skip_init_weights:
         if hasattr(model, 'init_weights'):
             logger.info('Initializing model weights...')
             model.init_weights()
@@ -208,7 +208,7 @@ def build_runtime_context(cfg,
 
     log_processor = build_log_processor(cfg)
 
-    message_hub = MessageHub.get_instance('fundet_train')
+    message_hub = MessageHub.get_instance('grokdet_train')
     message_hub.update_info('epoch', 0)
     message_hub.update_info('iter', 0)
 
@@ -353,8 +353,11 @@ def main():
 
     train_loop_cfg = resolve_train_loop_cfg(cfg)
     model = build_runtime_model(
-        cfg, logger, resume_from, distributed,
-        full_weight_load=(backends.NAME == 'jittor' and load_from is not None and load_strict))
+        cfg,
+        logger,
+        distributed,
+        skip_init_weights=backends.should_skip_init_weights(
+            resume_from, load_from, load_strict))
     train_dataset, val_dataset, train_dataloader, val_dataloader = (
         build_data_loaders(cfg, train_loop_cfg['type'], logger))
 

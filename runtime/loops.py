@@ -5,7 +5,8 @@ from typing import Iterator
 import backends
 
 from .builders import (build_val_evaluator, process_eval_batch,
-                       reset_evaluator_results, set_epoch_for_dataloader)
+                       reset_evaluator_results, resolve_evaluation_size,
+                       set_epoch_for_dataloader, set_evaluator_dataset_meta)
 from .common import (get_configured_metric, require_dataset_meta,
                      tensor_to_float)
 
@@ -132,10 +133,8 @@ class IterBasedTrainLoop:
         runner.message_hub.update_info('iter', runner.global_iter)
 
         train_iterator = self.create_train_iterator(current_epoch)
-        if backends.NAME == 'jittor':
-            # Resume at the next batch within the current pseudo epoch.
-            for _ in range(runner.global_iter % iters_per_epoch):
-                next(train_iterator)
+        backends.resume_train_iterator(
+            train_iterator, runner.global_iter % iters_per_epoch)
         runner.optim_wrapper.initialize_count_status(
             runner.model, init_counts=runner.global_iter, max_counts=runner.max_iters)
 
@@ -237,14 +236,7 @@ class ValLoop:
         evaluator = self.evaluator
         dataset_meta = require_dataset_meta(self.dataset, self.dataloader,
                                             'val_dataloader.dataset')
-        if isinstance(dataset_meta, list) and dataset_meta:
-            if evaluator.__class__.__name__ != 'MultiDatasetsEvaluator':
-                raise ValueError(
-                    'dataset_meta is a list, but evaluator is not '
-                    'MultiDatasetsEvaluator. Please align dataset/evaluator '
-                    'types explicitly.')
-        if hasattr(evaluator, 'dataset_meta') and dataset_meta is not None:
-            evaluator.dataset_meta = dataset_meta
+        set_evaluator_dataset_meta(evaluator, dataset_meta)
 
         reset_evaluator_results(evaluator)
 
@@ -269,7 +261,9 @@ class ValLoop:
                         data_batch=data_batch,
                         outputs=outputs)
 
-            metrics = evaluator.evaluate(size=len(self.dataloader.dataset))
+            evaluation_size = resolve_evaluation_size(
+                self.dataloader, self.dataloader.dataset)
+            metrics = evaluator.evaluate(size=evaluation_size)
 
             metric_items = []
             for name, value in metrics.items():

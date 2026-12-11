@@ -11,7 +11,7 @@ import pickle
 import random
 import re
 import tempfile
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Type, Union
 
 import jittor as jt
 import jittor.nn as jnn
@@ -123,6 +123,32 @@ def to_numpy(data: Any) -> np.ndarray:
     if isinstance(data, np.ndarray):
         return data
     return np.asarray(data)
+
+
+def to_cpu(data: Any) -> Any:
+    if isinstance(data, jt.Var):
+        return data.numpy()
+    if hasattr(data, 'numpy'):
+        return data.numpy()
+    return data
+
+
+def resolve_basic_layer_class(layer_type: str) -> Optional[Type]:
+    if not isinstance(layer_type, str) or not layer_type:
+        return None
+    import models_jt.layers as jt_layers
+
+    if hasattr(jt_layers, layer_type):
+        layer_cls = getattr(jt_layers, layer_type)
+        if isinstance(layer_cls, type) and issubclass(layer_cls, jnn.Module):
+            return layer_cls
+
+    if hasattr(jnn, layer_type):
+        layer_cls = getattr(jnn, layer_type)
+        if isinstance(layer_cls, type) and issubclass(layer_cls, jnn.Module):
+            return layer_cls
+
+    return None
 
 
 def tensor_to_float(value: Any) -> float:
@@ -978,6 +1004,18 @@ def destroy_process_group() -> None:
     if jt.in_mpi:
         jt.sync_all(True)
     return None
+
+
+def should_skip_init_weights(resume_from: Optional[str],
+                             load_from: Optional[str],
+                             load_strict: bool) -> bool:
+    return resume_from is not None or (load_from is not None and load_strict)
+
+
+def resume_train_iterator(train_iterator, skip_batches: int) -> None:
+    # Resume at the next batch within the current pseudo epoch.
+    for _ in range(skip_batches):
+        next(train_iterator)
 
 
 def register_hook_helpers() -> None:

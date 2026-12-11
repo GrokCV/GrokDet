@@ -144,5 +144,9 @@ class TrackImgSampler(Sampler):
     def __len__(self):
         return self.num_samples
 
+    @property
+    def evaluation_size(self) -> int:
+        return getattr(self.dataset, 'num_all_imgs', self.total_size)
+
     def set_epoch(self, epoch):
         self.epoch = epoch

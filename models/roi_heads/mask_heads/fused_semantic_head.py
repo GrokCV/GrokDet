@@ -32,6 +32,8 @@ class FusedSemanticHead(BaseModule):
         in_5 -> 1x1 conv ---
     """  # noqa: W605
 
+    skip_num_classes_check = True
+
     def __init__(
         self,
         num_ins: int,

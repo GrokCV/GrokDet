@@ -5,7 +5,6 @@ from typing import Any, Dict, Optional
 
 import backends
 from mmengine.evaluator import BaseMetric, Evaluator
-from mmengine.visualization import Visualizer
 
 from utils.builder import (build_batch_sampler, build_dataloader,
                            build_evaluator, build_sampler)
@@ -63,12 +62,13 @@ def build_visualizer(cfg, work_dir, dataset_meta):
     visualizer_name = visualizer_cfg.pop('name', 'visualizer')
     visualizer_cfg.setdefault('save_dir', work_dir)
 
-    visualizer_type_name = (visualizer_type.split('.')[-1]
-                            if isinstance(visualizer_type, str) else None)
-    visualizer_cls = get_explicit_catalog('visualization').get(
-        visualizer_type_name)
-    if visualizer_type_name == 'Visualizer':
-        visualizer_cls = Visualizer
+    if isinstance(visualizer_type, type):
+        visualizer_cls = visualizer_type
+    else:
+        visualizer_type_name = (visualizer_type.split('.')[-1]
+                                if isinstance(visualizer_type, str) else None)
+        visualizer_cls = get_explicit_catalog('visualization').get(
+            visualizer_type_name)
     if visualizer_cls is None:
         raise KeyError(f'Unknown visualizer type: {visualizer_type}')
 
@@ -232,13 +232,12 @@ def validate_metric_cfg(metric_cfg) -> None:
         raise TypeError(
             f'Each evaluator config must be a dict, but got {type(metric_cfg)}')
 
-    metric_type = str(metric_cfg.get('type', '')).split('.')[-1]
-    if metric_type == 'CocoMetric':
-        ann_file = metric_cfg.get('ann_file')
-        if ann_file is None:
-            raise KeyError('CocoMetric requires val_evaluator.ann_file')
-        if not os.path.exists(ann_file):
-            raise FileNotFoundError(f'Annotation file not found: {ann_file}')
+    ann_file = metric_cfg.get('ann_file')
+    if (isinstance(ann_file, str) and ann_file
+            and not metric_cfg.get('backend_args')
+            and '://' not in ann_file
+            and not os.path.exists(ann_file)):
+        raise FileNotFoundError(f'Annotation file not found: {ann_file}')
 
     if 'metrics' in metric_cfg:
         validate_metric_cfg(metric_cfg['metrics'])
@@ -282,6 +281,28 @@ def reset_evaluator_results(evaluator) -> None:
     for metric in metrics:
         if hasattr(metric, 'results'):
             metric.results.clear()
+
+
+def set_evaluator_dataset_meta(evaluator, dataset_meta) -> None:
+    if isinstance(dataset_meta, list) and dataset_meta:
+        if not getattr(evaluator, 'supports_multi_dataset_meta', False):
+            raise ValueError(
+                'dataset_meta is a list, but evaluator does not support '
+                'multi-dataset metainfo (expected MultiDatasetsEvaluator or '
+                'an evaluator with supports_multi_dataset_meta=True).')
+    if hasattr(evaluator, 'dataset_meta') and dataset_meta is not None:
+        evaluator.dataset_meta = dataset_meta
+
+
+def resolve_evaluation_size(dataloader, dataset) -> int:
+    sampler = getattr(dataloader, 'sampler', None)
+    if sampler is None:
+        batch_sampler = getattr(dataloader, 'batch_sampler', None)
+        sampler = getattr(batch_sampler, 'sampler', None)
+    eval_size = getattr(sampler, 'evaluation_size', None)
+    if eval_size is not None:
+        return int(eval_size)
+    return len(dataset)
 
 
 def process_eval_batch(evaluator, data_batch, outputs) -> None:

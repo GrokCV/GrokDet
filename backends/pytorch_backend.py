@@ -6,7 +6,7 @@ PyTorch execution path retains 100% behavioral compatibility.
 
 import os
 import random
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Type
 
 import numpy as np
 import torch
@@ -60,6 +60,30 @@ def to_numpy(data: Any) -> np.ndarray:
     if isinstance(data, np.ndarray):
         return data
     return np.asarray(data)
+
+
+def to_cpu(data: Any) -> Any:
+    if isinstance(data, torch.Tensor) or hasattr(data, 'to'):
+        return data.to('cpu')
+    return data
+
+
+def resolve_basic_layer_class(layer_type: str) -> Optional[Type]:
+    if not isinstance(layer_type, str) or not layer_type:
+        return None
+    from mmcv.cnn import bricks as mmcv_bricks
+
+    if hasattr(mmcv_bricks, layer_type):
+        layer_cls = getattr(mmcv_bricks, layer_type)
+        if isinstance(layer_cls, type) and issubclass(layer_cls, nn.Module):
+            return layer_cls
+
+    if hasattr(nn, layer_type):
+        layer_cls = getattr(nn, layer_type)
+        if isinstance(layer_cls, type) and issubclass(layer_cls, nn.Module):
+            return layer_cls
+
+    return None
 
 
 def tensor_to_float(value: Any) -> float:
@@ -361,6 +385,16 @@ def wrap_model_for_distributed_training(model, cfg):
 def destroy_process_group() -> None:
     if torch.distributed.is_available() and torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()
+
+
+def should_skip_init_weights(resume_from: Optional[str],
+                             load_from: Optional[str],
+                             load_strict: bool) -> bool:
+    return resume_from is not None
+
+
+def resume_train_iterator(train_iterator, skip_batches: int) -> None:
+    return None
 
 
 def register_hook_helpers() -> None:

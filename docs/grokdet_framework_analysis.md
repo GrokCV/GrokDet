@@ -107,8 +107,8 @@ GrokDet 由五个主要层次组成。
 | `evaluation` | `datasets`、`mmcv`、`mmengine`、`structures`、`utils` |
 | `visualization` | `evaluation`、`mmcv`、`mmengine`、`structures` |
 | `runtime` | `datasets`、`mmcv`、`mmengine`、`structures`、`utils`、`visualization` |
-| `train.py` | `mmengine`、`runtime`、`utils` |
-| `test.py` | `datasets`、`mmengine`、`runtime`、`train.py`、`utils` |
+| `train.py` | `backends`、`mmengine`、`runtime`、`utils` |
+| `test.py` | `backends`、`mmengine`、`runtime`、`utils` |
 
 ```mermaid
 flowchart LR

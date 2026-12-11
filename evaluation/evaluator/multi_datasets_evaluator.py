@@ -26,6 +26,8 @@ class MultiDatasetsEvaluator(Evaluator):
             datasets.
     """
 
+    supports_multi_dataset_meta = True
+
     def __init__(self, metrics: Union[ConfigType, BaseMetric, Sequence],
                  dataset_prefixes: Sequence[str]) -> None:
         super().__init__(metrics)

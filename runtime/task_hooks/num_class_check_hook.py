@@ -36,11 +36,11 @@ class NumClassCheckHook(Hook):
                  f'should be a tuple of str.'
                  f'Add comma if number of classes is 1 as '
                  f'classes = ({classes},)')
-            from models.roi_heads.mask_heads import FusedSemanticHead
             for name, module in model.named_modules():
-                if hasattr(module, 'num_classes') and not name.endswith(
-                        'rpn_head') and not isinstance(
-                            module, (VGG, FusedSemanticHead)):
+                if (hasattr(module, 'num_classes')
+                        and not name.endswith('rpn_head')
+                        and not getattr(module, 'skip_num_classes_check', False)
+                        and not isinstance(module, VGG)):
                     assert module.num_classes == len(classes), \
                         (f'The `num_classes` ({module.num_classes}) in '
                          f'{module.__class__.__name__} of '

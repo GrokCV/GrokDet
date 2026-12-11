@@ -187,10 +187,8 @@ class DumpResults(BaseMetric):
 
 def _to_cpu(data: Any) -> Any:
     """Transfer all tensors and BaseDataElement to cpu."""
-    if backends.is_tensor(data):
-        return data.to('cpu') if backends.NAME == 'pytorch' else backends.to_numpy(data)
-    if isinstance(data, BaseDataElement):
-        return data.to('cpu') if backends.NAME == 'pytorch' else data.numpy()
+    if backends.is_tensor(data) or isinstance(data, BaseDataElement):
+        return backends.to_cpu(data)
     elif isinstance(data, list):
         return [_to_cpu(d) for d in data]
     elif isinstance(data, tuple):

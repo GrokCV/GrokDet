@@ -125,8 +125,7 @@ class DetLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         self.set_image(image)
-        if backends.NAME != 'pytorch':
-            instances = instances.numpy()
+        instances = instances.numpy()
 
         if 'bboxes' in instances and instances.bboxes.sum() > 0:
             bboxes = instances.bboxes
@@ -567,8 +566,7 @@ class TrackLocalVisualizer(Visualizer):
             np.ndarray: the drawn image which channel is RGB.
         """
         self.set_image(image)
-        if backends.NAME != 'pytorch':
-            instances = instances.numpy()
+        instances = instances.numpy()
         classes = self.dataset_meta.get('classes', None)
 
         # get colors and texts
