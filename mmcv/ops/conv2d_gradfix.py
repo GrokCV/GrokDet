@@ -17,7 +17,7 @@ from typing import Dict, Optional, Tuple, Union
 import torch
 from mmengine.device import is_musa_available
 from mmengine.utils import digit_version
-from mmengine.utils.dl_utils.parrots_wrapper import is_rocm_pytorch
+from mmengine.utils.dl_utils.torch_utils import is_rocm_pytorch
 
 enabled = True
 weight_gradients_disabled = False

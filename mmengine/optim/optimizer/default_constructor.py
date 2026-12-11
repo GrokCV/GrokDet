@@ -10,7 +10,7 @@ from torch.nn import GroupNorm, LayerNorm
 from mmengine.logging import print_log
 from mmengine.utils import is_list_of
 from mmengine.utils.dl_utils import mmcv_ops_available
-from mmengine.utils.dl_utils.parrots_wrapper import _BatchNorm, _InstanceNorm
+from mmengine.utils.dl_utils.torch_utils import _BatchNorm, _InstanceNorm
 from .base import BaseOptimWrapper
 from .optimizer_wrapper import OptimWrapper
 

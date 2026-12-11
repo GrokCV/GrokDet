@@ -33,7 +33,7 @@ from .glip import (create_positive_map, create_positive_map_label_to_token,
 
 from utils import get_device,is_cuda_available,is_mlu_available,is_npu_available
 from mmengine.logging import print_log
-from utils.setup_env import digit_version
+from mmengine.utils import digit_version
 
 TORCH_VERSION = torch.__version__
 

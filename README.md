@@ -191,7 +191,7 @@ GrokDet encourages methods to be expressed as composable components and assemble
 
 1. Implement the component in the appropriate package, such as `models/backbones/` or `models/detectors/`.
 2. Import it explicitly from the package's `__init__.py` and add it to `__all__`.
-3. Register a new component category in `utils/explicit_catalogs.py` when necessary.
+3. Add a new component category to the backend whitelist in `backends/catalog_tables.py` when necessary.
 4. Add a reproducible experiment configuration under `configs/`.
 5. Validate construction, one training step, evaluation, and checkpoint recovery.
 

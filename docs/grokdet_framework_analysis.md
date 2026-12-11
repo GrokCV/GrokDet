@@ -2,7 +2,7 @@
 
 ## 1. 框架定位
 
-GrokDet 是一个保留 MMDetection 算法资产与配置风格、同时重新组织构建和运行机制的 PyTorch 视觉框架。
+GrokDet 是一个保留 MMDetection 算法资产与配置风格、同时重新组织构建和运行机制的视觉框架，支持 PyTorch（`models/`）和 Jittor（`models_jt/`）后端。
 
 它的核心结构可以概括为：
 
@@ -184,7 +184,7 @@ model = dict(
 
 ### 3.2 Catalog 的实现
 
-`utils/explicit_catalogs.py` 维护逻辑 package key 到已直接导入模块的静态映射，例如：
+`backends/catalog_tables.py` 按后端维护逻辑 package key 到模块路径的静态映射，`utils/explicit_catalogs.py` 按需导入并校验导出，例如：
 
 ```text
 models.detectors -> models.detectors

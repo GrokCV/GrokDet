@@ -6,12 +6,9 @@ import torch.nn.functional as F
 from mmcv.cnn.bricks.wrappers import NewEmptyTensorOp, obsolete_torch_version
 # from mmdet.registry import MODELS
 
-if torch.__version__ == 'parrots':
-    TORCH_VERSION = torch.__version__
-else:
-    # torch.__version__ could be 1.3.1+cu92, we only need the first two
-    # for comparison
-    TORCH_VERSION = tuple(int(x) for x in torch.__version__.split('.')[:2])
+# torch.__version__ could be 1.3.1+cu92, we only need the first two
+# for comparison
+TORCH_VERSION = tuple(int(x) for x in torch.__version__.split('.')[:2])
 
 
 def adaptive_avg_pool2d(input, output_size):

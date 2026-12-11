@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 from mmengine.model import constant_init, kaiming_init
 from mmengine.registry import MODELS
-from mmengine.utils.dl_utils.parrots_wrapper import _BatchNorm, _InstanceNorm
+from mmengine.utils.dl_utils.torch_utils import _BatchNorm, _InstanceNorm
 
 from .activation import build_activation_layer
 from .conv import build_conv_layer

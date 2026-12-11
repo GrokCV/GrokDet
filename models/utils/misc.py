@@ -7,7 +7,7 @@ import torch
 # from mmengine.structures import InstanceData
 from mmengine.structures import InstanceData
 # from mmengine.utils import digit_version
-from .version_utils import digit_version
+from mmengine.utils.version_utils import digit_version
 from torch import Tensor
 from torch.autograd import Function
 from torch.nn import functional as F
@@ -461,8 +461,7 @@ def samplelist_boxtype2tensor(batch_data_samples: SampleList) -> SampleList:
 
 
 _torch_version_div_indexing = (
-    'parrots' not in torch.__version__
-    and digit_version(torch.__version__) >= digit_version('1.8'))
+    digit_version(torch.__version__) >= digit_version('1.8'))
 
 
 def floordiv(dividend, divisor, rounding_mode='trunc'):

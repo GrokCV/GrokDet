@@ -11,18 +11,15 @@ import torch
 
 import mmengine
 from mmengine.device import is_cuda_available, is_musa_available
-from .parrots_wrapper import TORCH_VERSION, get_build_config, is_rocm_pytorch
+from .torch_utils import get_build_config, is_rocm_pytorch
 
 
 def _get_cuda_home():
-    if TORCH_VERSION == 'parrots':
-        from parrots.utils.build_extension import CUDA_HOME
+    if is_rocm_pytorch():
+        from torch.utils.cpp_extension import ROCM_HOME
+        CUDA_HOME = ROCM_HOME
     else:
-        if is_rocm_pytorch():
-            from torch.utils.cpp_extension import ROCM_HOME
-            CUDA_HOME = ROCM_HOME
-        else:
-            from torch.utils.cpp_extension import CUDA_HOME
+        from torch.utils.cpp_extension import CUDA_HOME
     return CUDA_HOME
 
 
