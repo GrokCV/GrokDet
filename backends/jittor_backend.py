@@ -754,10 +754,13 @@ def build_optim_wrapper(model: jt.Module,
 
     amp_level = 0
     if wrapper_type == 'AmpOptimWrapper':
+        dtype = cfg.pop('dtype', None)
+        if str(dtype).lower() in ('bf16', 'bfloat16'):
+            raise ValueError('Jittor AMP training does not support BF16. '
+                             'Use --amp for native Jittor AMP.')
         amp_level = int(cfg.pop('amp_level', 3))
         jt.flags.amp_level = amp_level
         cfg.pop('loss_scale', None)
-        cfg.pop('dtype', None)
 
     optimizer_cfg = cfg.pop('optimizer', None)
     if not isinstance(optimizer_cfg, dict):

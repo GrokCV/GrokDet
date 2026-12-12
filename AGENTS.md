@@ -83,7 +83,7 @@ torchrun --nproc_per_node=2 test.py <config> <ckpt.pth> --launcher pytorch
 - `cfg.resume=True`（自动找最新 ckpt）**不支持**，必须显式给路径。
 - 严格匹配默认开启：`train.py` 中 `checkpoint_cfg=dict(resume_strict=True, load_strict=True)`，加载部分权重时需设为 `False`；`test.py` 默认 `strict=False`，需精确匹配时加 `--strict`。
 - 恢复训练时跳过 `init_weights()`；恢复用的 ckpt 必须含 `optim_wrapper`、`scheduler`（若配置了）、`message_hub`、`epoch`、`iter`。
-- **AMP**：`optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic', optimizer=..., clip_grad=...)`，参考 `configs/retinanet/retinanet_r50_fpn_amp-1x_coco.py`。也可在子配置写 `_base_.optim_wrapper.type = 'AmpOptimWrapper'`。Jittor 后端同样支持 `AmpOptimWrapper`（设置 `jt.flags.amp_level`，默认 `3`，忽略 `loss_scale`/`dtype`）。必须使用 `optim_wrapper`，旧式 `optimizer=` 配置会报错。
+- **AMP**：`optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic', optimizer=..., clip_grad=...)`，参考 `configs/retinanet/retinanet_r50_fpn_amp-1x_coco.py`。也可在子配置写 `_base_.optim_wrapper.type = 'AmpOptimWrapper'`。Jittor 后端同样支持 `AmpOptimWrapper`（设置 `jt.flags.amp_level`，默认 `3`，忽略 `loss_scale`，显式请求 BF16 会报错）。必须使用 `optim_wrapper`，旧式 `optimizer=` 配置会报错。
 - Jittor 权重转换：`python -m tools.convert_checkpoint export|convert ...`（见 `README_JITTOR.md §4`）。
 
 ### 6. 常见报错、使用限制与排查

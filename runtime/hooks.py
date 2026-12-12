@@ -1,12 +1,12 @@
 """Hook construction and dispatch for the lightweight runtime."""
 
-from typing import Any, List, Optional, Tuple, Type, Union
+from typing import Any, Callable, List, Tuple, Type, Union
 
 import backends
 from mmengine.hooks.checkpoint_hook import CheckpointHook
 from mmengine.hooks.logger_hook import LoggerHook
 from mmengine.hooks.param_scheduler_hook import ParamSchedulerHook
-from mmengine.registry import HOOKS
+from mmengine.registry import HOOKS, _resolve_type
 from utils.explicit_catalogs import get_explicit_catalog
 
 from .common import to_plain_dict
@@ -59,21 +59,25 @@ def normalize_hook_priority(priority: Any) -> Any:
         f'Hook priority must be a string or integer, but got {type(priority)}.')
 
 
-def resolve_runtime_hook_cls(hook_type: Any) -> Optional[Type]:
-    """Resolve hook class from task_hooks catalog or MMEngine HOOKS."""
-    if isinstance(hook_type, type):
-        return hook_type
-    if not isinstance(hook_type, str) or not hook_type:
-        return None
-    hook_type_name = hook_type.split('.')[-1]
-    task_hook_cls = get_explicit_catalog('runtime.task_hooks').get(
-        hook_type_name)
-    if task_hook_cls is not None:
-        return task_hook_cls
-    return HOOKS.get(hook_type)
+def resolve_runtime_hook_cls(hook_type: Any) -> Callable:
+    """Resolve a hook using the task catalog, then MMEngine's build rules."""
+    if isinstance(hook_type, str):
+        task_hook_cls = get_explicit_catalog('runtime.task_hooks').get(
+            hook_type.split('.')[-1])
+        if task_hook_cls is not None:
+            return task_hook_cls
+    return _resolve_type(hook_type, HOOKS)
 
 
-def build_runtime_hook(hook_cfg: dict):
+def _check_hook_class(cls: Type, label: str) -> None:
+    for base in cls.__mro__:
+        if base.__name__ in UNSUPPORTED_HOOK_TYPES:
+            raise NotImplementedError(
+                f'{label} uses unsupported {base.__name__}: '
+                f'{UNSUPPORTED_HOOK_TYPES[base.__name__]}')
+
+
+def build_runtime_hook(hook_cfg: dict, label: str = 'hook'):
     """Build one hook without forwarding runner metadata to its constructor.
 
     MMEngine treats ``priority`` as registration metadata rather than a hook
@@ -82,16 +86,13 @@ def build_runtime_hook(hook_cfg: dict):
     """
     cfg = hook_cfg.copy()
     configured_priority = cfg.pop('priority', None)
-    hook_type = cfg.get('type')
-    hook_type_name = (hook_type.split('.')[-1]
-                      if isinstance(hook_type, str) else None)
-    task_hook_cls = get_explicit_catalog('runtime.task_hooks').get(
-        hook_type_name)
-    if task_hook_cls is not None:
-        cfg.pop('type')
-        hook = task_hook_cls(**cfg)
-    else:
-        hook = HOOKS.build(cfg)
+    constructor = resolve_runtime_hook_cls(cfg.pop('type'))
+    if isinstance(constructor, type):
+        _check_hook_class(constructor, label)
+    hook = constructor(**cfg)
+    if not isinstance(constructor, type):
+        # A registered factory exposes its result type only after the call.
+        _check_hook_class(type(hook), label)
     if configured_priority is not None:
         hook.priority = normalize_hook_priority(configured_priority)
     else:
@@ -150,9 +151,7 @@ class HookManager:
 
 def _is_checkpoint_hook_cfg(hook_cfg: dict) -> bool:
     hook_cls = resolve_runtime_hook_cls(hook_cfg.get('type'))
-    if hook_cls is not None:
-        return issubclass(hook_cls, CheckpointHook)
-    return str(hook_cfg.get('type', '')).split('.')[-1] == 'CheckpointHook'
+    return isinstance(hook_cls, type) and issubclass(hook_cls, CheckpointHook)
 
 
 def _build_and_validate_hook(hook_cfg: Any, label: str, logger):
@@ -186,13 +185,7 @@ def _build_and_validate_hook(hook_cfg: Any, label: str, logger):
                 'CheckpointHook will infer the comparison rule from '
                 'save_best.')
 
-    hook = build_runtime_hook(hook_cfg)
-    for base in type(hook).__mro__:
-        if base.__name__ in UNSUPPORTED_HOOK_TYPES:
-            raise NotImplementedError(
-                f'{label} uses unsupported {base.__name__}: '
-                f'{UNSUPPORTED_HOOK_TYPES[base.__name__]}')
-    return hook
+    return build_runtime_hook(hook_cfg, label)
 
 
 def build_runtime_hooks(cfg, logger) -> HookManager:
@@ -279,9 +272,6 @@ def validate_runtime_hook_requirements(hook_manager: HookManager,
     if not hook_manager.has_hook_type(CheckpointHook):
         raise RuntimeError(
             'default_hooks.checkpoint with type CheckpointHook is required.')
-    if hook_manager.has_hook_type('RuntimeInfoHook'):
-        raise NotImplementedError(
-            'RuntimeInfoHook is not supported by the simplified train runtime.')
 
     checkpoint_hook = hook_manager.get_hook(CheckpointHook)
     checkpoint_by_epoch = bool(getattr(checkpoint_hook, 'by_epoch', True))

@@ -299,13 +299,12 @@ def set_evaluator_dataset_meta(evaluator, dataset_meta) -> None:
 
 
 def resolve_evaluation_size(dataloader, dataset) -> int:
-    sampler = getattr(dataloader, 'sampler', None)
-    if sampler is None:
-        batch_sampler = getattr(dataloader, 'batch_sampler', None)
-        sampler = getattr(batch_sampler, 'sampler', None)
-    eval_size = getattr(sampler, 'evaluation_size', None)
-    if eval_size is not None:
-        return int(eval_size)
+    batch_sampler = getattr(dataloader, 'batch_sampler', None)
+    for sampler in (getattr(batch_sampler, 'sampler', None),
+                    getattr(dataloader, 'sampler', None)):
+        eval_size = getattr(sampler, 'evaluation_size', None)
+        if eval_size is not None:
+            return int(eval_size)
     return len(dataset)
 
 

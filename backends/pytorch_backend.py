@@ -4,9 +4,7 @@ Thin pass-through to existing PyTorch / MMEngine / MMCV facilities so the
 PyTorch execution path retains 100% behavioral compatibility.
 """
 
-from collections import Counter
 from contextlib import nullcontext
-import copy
 import os
 import random
 from typing import Any, Dict, List, Optional, Sequence, Type
@@ -239,37 +237,24 @@ def autocast_context(precision: str, device: str):
 
 
 def _fuse_conv_bn_safe(model: nn.Module) -> nn.Module:
-    """Fuse Conv2d+BatchNorm layers safely, cloning shared Conv2d modules first."""
-    from mmcv.cnn.utils.fuse_conv_bn import _fuse_conv_bn
+    """Fold adjacent evaluation-mode layers with known sequential execution."""
+    from torch.nn.utils.fusion import fuse_conv_bn_eval
 
-    conv_ref_counts: Counter = Counter()
-    for module in model.modules():
-        for child in module.children():
-            if isinstance(child, nn.Conv2d):
-                conv_ref_counts[id(child)] += 1
-
-    def _recurse(module: nn.Module) -> None:
-        last_conv = None
-        last_conv_name = None
-        for name, child in module.named_children():
-            if isinstance(child, (nn.modules.batchnorm._BatchNorm, nn.SyncBatchNorm)):
-                if last_conv is None:
-                    continue
-                target_conv = (
-                    copy.deepcopy(last_conv)
-                    if conv_ref_counts[id(last_conv)] > 1 else last_conv
-                )
-                fused_conv = _fuse_conv_bn(target_conv, child)
-                module._modules[last_conv_name] = fused_conv
-                module._modules[name] = nn.Identity()
-                last_conv = None
-            elif isinstance(child, nn.Conv2d):
-                last_conv = child
-                last_conv_name = name
-            else:
-                _recurse(child)
-
-    _recurse(model)
+    for block in model.modules():
+        if type(block) is not nn.Sequential:
+            continue
+        for index in range(len(block) - 1):
+            conv, bn = block[index], block[index + 1]
+            if (type(conv) is nn.Conv2d
+                    and type(bn) in (nn.BatchNorm2d, nn.SyncBatchNorm)
+                    and not conv.training and not bn.training
+                    and bn.running_mean is not None and bn.running_var is not None
+                    and not (conv._forward_hooks or conv._forward_pre_hooks
+                             or bn._forward_hooks or bn._forward_pre_hooks)):
+                # The fused copy belongs to this slot; shared convolutions
+                # used by another branch retain their original parameters.
+                block[index] = fuse_conv_bn_eval(conv, bn)
+                block[index + 1] = nn.Identity()
     return model
 
 
